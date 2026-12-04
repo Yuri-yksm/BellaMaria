@@ -4,9 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Bella Maria — Raspadinha de Prêmios</title>
+<meta name="theme-color" content="#241220">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <style>
   :root{
     --plum-950:#241220;
@@ -17,18 +18,17 @@
     --gold:#c9a24b;
     --gold-light:#e8cf8f;
     --gold-dark:#96772f;
-    --rose:#c9707a;
     --ink:#2a1c22;
-    --success:#7f9e6f;
+    --muted:#7a6a71;
     --danger:#c1544a;
   }
 
   *{box-sizing:border-box;}
-
   html,body{margin:0;padding:0;}
 
   body{
     min-height:100vh;
+    min-height:100dvh;
     font-family:'Manrope', sans-serif;
     color:var(--ink);
     background:
@@ -42,7 +42,6 @@
     overflow-x:hidden;
   }
 
-  /* faint ornamental texture */
   body::before{
     content:"";
     position:fixed;
@@ -51,7 +50,7 @@
       radial-gradient(circle at 20% 30%, rgba(201,162,75,0.06) 0, transparent 3px),
       radial-gradient(circle at 80% 60%, rgba(201,162,75,0.05) 0, transparent 3px),
       radial-gradient(circle at 50% 85%, rgba(201,162,75,0.05) 0, transparent 3px);
-    background-size: 140px 140px;
+    background-size:140px 140px;
     pointer-events:none;
   }
 
@@ -61,13 +60,10 @@
     max-width:400px;
     background:linear-gradient(180deg, #fffaf4 0%, var(--ivory) 100%);
     border-radius:22px;
-    padding:36px 28px 30px;
-    box-shadow:
-      0 30px 60px -20px rgba(0,0,0,0.55),
-      0 0 0 1px rgba(201,162,75,0.25);
+    padding:36px 28px 28px;
+    box-shadow:0 30px 60px -20px rgba(0,0,0,0.55), 0 0 0 1px rgba(201,162,75,0.25);
     text-align:center;
   }
-
   .card::before{
     content:"";
     position:absolute;
@@ -89,26 +85,51 @@
   h1{
     font-family:'Cormorant Garamond', serif;
     font-weight:600;
-    font-size:38px;
+    font-size:40px;
     line-height:1;
     margin:0 0 4px;
     color:var(--plum-900);
-    letter-spacing:.01em;
   }
 
   p.subtitle{
-    font-size:13.5px;
-    color:#7a6a71;
-    margin:0 0 26px;
+    color:var(--muted);
+    margin:0 0 22px;
     font-style:italic;
     font-family:'Cormorant Garamond', serif;
-    font-size:17px;
+    font-size:18px;
   }
 
-  .input-group{
-    margin-bottom:18px;
+  /* prize list on the start screen */
+  .prize-list{
+    list-style:none;
+    margin:0 0 22px;
+    padding:14px 16px;
+    border-radius:12px;
+    background:rgba(242,217,208,0.45);
+    border:1px solid rgba(201,162,75,0.25);
     text-align:left;
+    font-size:13px;
   }
+  .prize-list li{
+    display:flex;
+    justify-content:space-between;
+    gap:10px;
+    padding:4px 0;
+    color:var(--ink);
+  }
+  .prize-list li + li{ border-top:1px dashed rgba(150,119,47,0.25); }
+  .prize-list b{ color:var(--plum-800); font-weight:800; }
+  .prize-list span{ color:var(--muted); }
+  .prize-list-title{
+    font-size:10.5px;
+    letter-spacing:.16em;
+    text-transform:uppercase;
+    color:var(--gold-dark);
+    font-weight:700;
+    margin-bottom:6px;
+  }
+
+  .input-group{ margin-bottom:16px; text-align:left; }
 
   label{
     display:block;
@@ -125,41 +146,48 @@
     padding:13px 14px;
     border:1.5px solid #e6d9cf;
     border-radius:10px;
-    font-size:15px;
+    font-size:16px;
     font-family:'Manrope', sans-serif;
     background:#fff;
     color:var(--ink);
     transition:border-color .2s, box-shadow .2s;
   }
-
   input[type="text"]:focus{
     outline:none;
     border-color:var(--gold);
     box-shadow:0 0 0 3px rgba(201,162,75,0.18);
   }
-
-  input[type="text"].invalid{
-    border-color:var(--danger);
-  }
+  input[type="text"].invalid{ border-color:var(--danger); }
 
   .btn{
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    gap:8px;
     background:linear-gradient(135deg, var(--plum-800), var(--plum-950));
     color:var(--gold-light);
     border:1px solid rgba(201,162,75,0.4);
     padding:14px;
     width:100%;
     border-radius:10px;
+    font-family:'Manrope', sans-serif;
     font-size:14.5px;
     letter-spacing:.05em;
     text-transform:uppercase;
     font-weight:700;
     cursor:pointer;
+    text-decoration:none;
     transition:transform .15s ease, box-shadow .15s ease, opacity .15s ease;
   }
-
   .btn:hover{ box-shadow:0 8px 20px -8px rgba(52,28,48,0.6); transform:translateY(-1px); }
   .btn:active{ transform:translateY(0); }
-  .btn:disabled{ opacity:.5; cursor:not-allowed; transform:none; box-shadow:none; }
+  .btn:disabled{ opacity:.55; cursor:wait; transform:none; box-shadow:none; }
+
+  .btn-outline{
+    background:transparent;
+    color:var(--plum-800);
+    border:1.5px solid var(--plum-800);
+  }
 
   .error-msg{
     color:var(--danger);
@@ -169,13 +197,9 @@
     font-weight:600;
   }
 
-  .hint{
-    font-size:11.5px;
-    color:#a99098;
-    margin-top:7px;
-  }
+  .hint{ font-size:11.5px; color:#a99098; margin-top:9px; }
 
-  /* ---------- Scratch card section ---------- */
+  /* ---------- Scratch card ---------- */
   #scratch-section{ display:none; }
 
   .scratch-wrap{
@@ -184,9 +208,11 @@
     border-radius:16px;
     overflow:hidden;
     border:1px solid rgba(201,162,75,0.35);
-    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.6);
+    box-shadow:inset 0 0 0 1px rgba(255,255,255,0.6);
     background:linear-gradient(160deg, #fff, var(--blush));
-    aspect-ratio: 1 / 0.72;
+    aspect-ratio:1 / 0.78;
+    user-select:none;
+    -webkit-user-select:none;
   }
 
   .prize-layer{
@@ -206,26 +232,40 @@
     text-transform:uppercase;
     color:var(--gold-dark);
     font-weight:700;
-    margin-bottom:8px;
+    margin-bottom:2px;
   }
 
-  .prize-title{
+  .prize-value{
     font-family:'Cormorant Garamond', serif;
-    font-size:23px;
-    font-weight:600;
+    font-weight:700;
+    font-size:58px;
+    line-height:1;
     color:var(--plum-900);
-    line-height:1.15;
-    margin-bottom:12px;
   }
+  .prize-value small{ font-size:.45em; font-weight:600; margin-right:2px; vertical-align:.55em; }
+  .prize-off{
+    font-size:12px;
+    letter-spacing:.2em;
+    font-weight:800;
+    color:var(--plum-800);
+    margin-top:2px;
+  }
+  .prize-min{
+    font-size:13px;
+    color:var(--muted);
+    margin:8px 0 12px;
+  }
+  .prize-min b{ color:var(--ink); }
 
   .prize-code{
+    display:inline-block;
     background:#fff;
     padding:8px 16px;
     border-radius:8px;
     font-family:'Courier New', monospace;
-    font-size:17px;
+    font-size:18px;
     font-weight:700;
-    letter-spacing:.06em;
+    letter-spacing:.08em;
     color:var(--plum-800);
     border:1.5px dashed var(--gold);
   }
@@ -246,36 +286,38 @@
     letter-spacing:.03em;
   }
 
-  /* ---------- Reveal section ---------- */
-  #result-section{ display:none; margin-top:20px; }
+  /* ---------- Result ---------- */
+  #result-section{ display:none; }
 
-  #result-section .headline{
+  .headline{
     font-family:'Cormorant Garamond', serif;
-    font-size:20px;
+    font-size:24px;
+    font-weight:600;
     color:var(--plum-900);
-    margin-bottom:2px;
+    margin-bottom:12px;
   }
 
-  #result-section .prize-title{ margin-top:6px; }
-
-  .btn-whatsapp{
-    background:#25D366;
-    color:#fff;
-    text-decoration:none;
-    display:inline-flex;
-    align-items:center;
-    justify-content:center;
-    gap:8px;
-    padding:13px;
-    border-radius:10px;
-    font-weight:700;
-    font-size:14px;
-    width:100%;
-    margin-top:16px;
-    box-sizing:border-box;
-    transition:transform .15s ease;
+  .coupon{
+    position:relative;
+    padding:20px 16px 18px;
+    border-radius:16px;
+    background:linear-gradient(160deg, #fff, var(--blush));
+    border:1px solid rgba(201,162,75,0.45);
+    margin-bottom:16px;
   }
-  .btn-whatsapp:hover{ transform:translateY(-1px); }
+  .coupon .prize-min{ margin-bottom:14px; }
+
+  .rules{
+    text-align:left;
+    font-size:12.5px;
+    color:var(--muted);
+    margin:0 0 18px;
+    padding-left:18px;
+    line-height:1.55;
+  }
+  .rules b{ color:var(--ink); }
+
+  .actions{ display:grid; gap:10px; }
 
   .restart{
     display:block;
@@ -287,7 +329,23 @@
     text-decoration:underline;
     cursor:pointer;
     width:100%;
+    font-family:inherit;
   }
+
+  /* ---------- Sold out ---------- */
+  #soldout-section{ display:none; }
+  #soldout-section p{ color:var(--muted); font-size:14px; line-height:1.55; margin:0 0 18px; }
+
+  .spinner{
+    width:16px; height:16px;
+    border:2px solid rgba(232,207,143,0.35);
+    border-top-color:var(--gold-light);
+    border-radius:50%;
+    animation:spin .7s linear infinite;
+    display:none;
+  }
+  .btn.loading .spinner{ display:inline-block; }
+  @keyframes spin{ to{ transform:rotate(360deg); } }
 
   @media (prefers-reduced-motion: reduce){
     *{ animation-duration:0.01ms !important; transition-duration:0.01ms !important; }
@@ -296,169 +354,216 @@
 </head>
 <body>
 
-<div class="card">
+<main class="card">
   <div class="eyebrow">Presente exclusivo</div>
   <h1>Bella Maria</h1>
-  <p class="subtitle">Raspe e descubra o seu prêmio</p>
+  <p class="subtitle" id="subtitle">Raspe e descubra o seu cupom</p>
 
-  <div id="form-section">
+  <!-- 1. CPF -->
+  <section id="form-section">
+    <ul class="prize-list" aria-label="Cupons em jogo">
+      <li class="prize-list-title" style="border:0;padding-top:0">Cupons em jogo</li>
+      <li><b>R$ 50 OFF</b><span>compras a partir de R$ 250</span></li>
+      <li><b>R$ 40 OFF</b><span>compras a partir de R$ 225</span></li>
+      <li><b>R$ 25 OFF</b><span>compras a partir de R$ 200</span></li>
+      <li><b>R$ 20 OFF</b><span>compras a partir de R$ 175</span></li>
+      <li><b>R$ 15 OFF</b><span>compras a partir de R$ 150</span></li>
+      <li><b>R$ 10 OFF</b><span>compras a partir de R$ 100</span></li>
+    </ul>
+
     <div class="input-group">
       <label for="cpf">Seu CPF</label>
-      <input type="text" id="cpf" placeholder="000.000.000-00" inputmode="numeric" maxlength="14">
-      <div id="error" class="error-msg"></div>
+      <input type="text" id="cpf" placeholder="000.000.000-00" inputmode="numeric" autocomplete="off" maxlength="14">
+      <div id="error" class="error-msg" role="alert"></div>
     </div>
-    <button class="btn" id="startBtn" onclick="startGame()">Liberar minha raspadinha</button>
-    <div class="hint">Uma participação por CPF</div>
-  </div>
+    <button class="btn" id="startBtn" type="button"><span class="spinner"></span><span>Liberar minha raspadinha</span></button>
+    <div class="hint">Uma participação por CPF · Cupons limitados</div>
+  </section>
 
-  <div id="scratch-section">
+  <!-- 2. Scratch -->
+  <section id="scratch-section">
     <div class="scratch-wrap" id="scratchWrap">
       <div class="prize-layer">
         <div class="prize-kicker">Você ganhou</div>
-        <div class="prize-title" id="prize-name-under"></div>
-        <div class="prize-code" id="prize-code-under"></div>
+        <div class="prize-value"><small>R$</small><span class="js-value"></span></div>
+        <div class="prize-off">DE DESCONTO</div>
+        <div class="prize-min">em compras a partir de <b>R$ <span class="js-min"></span></b></div>
+        <div class="prize-code js-code"></div>
       </div>
       <canvas id="scratchCanvas"></canvas>
     </div>
-    <div class="scratch-instruction">Passe o dedo ou o mouse para raspar ✦</div>
-  </div>
+    <div class="scratch-instruction">Passe o dedo para raspar ✦</div>
+  </section>
 
-  <div id="result-section">
-    <div class="headline">🎉 Parabéns!</div>
-    <div>Você ganhou:</div>
-    <div class="prize-title" id="prize-name"></div>
-    <div>Código de resgate:</div>
-    <div class="prize-code" id="prize-code"></div>
+  <!-- 3. Result -->
+  <section id="result-section">
+    <div class="headline" id="result-headline">🎉 Parabéns!</div>
+    <div class="coupon">
+      <div class="prize-kicker">Seu cupom</div>
+      <div class="prize-value"><small>R$</small><span class="js-value"></span></div>
+      <div class="prize-off">DE DESCONTO</div>
+      <div class="prize-min">em compras a partir de <b>R$ <span class="js-min"></span></b></div>
+      <div class="prize-code js-code"></div>
+    </div>
 
-    <a id="whatsapp-link" href="#" target="_blank" class="btn-whatsapp">
-      Compartilhar no WhatsApp
-    </a>
-    <button class="restart" onclick="resetGame()">Jogar com outro CPF</button>
-  </div>
-</div>
+    <ul class="rules">
+      <li><b>Tire um print</b> desta tela para não perder o código.</li>
+      <li>Apresente o código e o seu CPF no caixa da loja.</li>
+      <li>Válido para compras a partir de <b>R$ <span class="js-min"></span></b>, uma única vez.</li>
+    </ul>
+
+    <div class="actions">
+      <a class="btn" href="https://share.google/uo3kHdt77GjsHDKCF" target="_blank" rel="noopener">📍 Como chegar à loja</a>
+    </div>
+    <button class="restart" type="button" id="restartBtn">Voltar ao início</button>
+  </section>
+
+  <!-- 4. Sold out -->
+  <section id="soldout-section">
+    <div class="headline">Os cupons esgotaram 💛</div>
+    <p>Todos os cupons desta ação já foram resgatados. Obrigada pelo carinho! Venha nos visitar, temos novidades esperando por você.</p>
+    <div class="actions">
+      <a class="btn" href="https://share.google/uo3kHdt77GjsHDKCF" target="_blank" rel="noopener">📍 Como chegar à loja</a>
+    </div>
+    <button class="restart" type="button" id="restartBtn2">Voltar ao início</button>
+  </section>
+</main>
 
 <script>
-/* ---------------- Prize table (weights sum to 100) ---------------- */
-const prizes = [
-  { name: "5% de desconto (Dinheiro ou Pix)", weight: 30 },
-  { name: "Brinco (até R$ 10)", weight: 30 },
-  { name: "10% de desconto (Roupas e vestuário)", weight: 20 },
-  { name: "20% de desconto (Roupas e acessórios acima de R$ 100)", weight: 10 },
-  { name: "3% de desconto (Perfumaria)", weight: 10 }
-];
+const STORAGE_KEY = 'bella_maria_cupom_v2';
+const $ = (id) => document.getElementById(id);
+const sections = ['form-section', 'scratch-section', 'result-section', 'soldout-section'];
 
-function getRandomPrize() {
-  let random = Math.random() * 100;
-  let sum = 0;
-  for (let i = 0; i < prizes.length; i++) {
-    sum += prizes[i].weight;
-    if (random <= sum) return prizes[i].name;
-  }
-  return prizes[0].name;
+function show(id) {
+  sections.forEach((s) => { $(s).style.display = s === id ? 'block' : 'none'; });
+  $('subtitle').style.display = id === 'form-section' || id === 'scratch-section' ? 'block' : 'none';
 }
 
-function generateCode() {
-  return 'BM-' + Math.random().toString(36).substring(2, 8).toUpperCase();
+function fillCoupon(c) {
+  document.querySelectorAll('.js-value').forEach((el) => { el.textContent = c.value; });
+  document.querySelectorAll('.js-min').forEach((el) => { el.textContent = c.min; });
+  document.querySelectorAll('.js-code').forEach((el) => { el.textContent = c.code; });
 }
 
 /* ---------------- CPF mask + validation ---------------- */
-const cpfInputEl = document.getElementById('cpf');
-const errorDiv = document.getElementById('error');
+const cpfInput = $('cpf');
+const errorDiv = $('error');
+const startBtn = $('startBtn');
 
-cpfInputEl.addEventListener('input', () => {
-  let v = cpfInputEl.value.replace(/\D/g, '').slice(0, 11);
+cpfInput.addEventListener('input', () => {
+  let v = cpfInput.value.replace(/\D/g, '').slice(0, 11);
   v = v.replace(/(\d{3})(\d)/, '$1.$2');
   v = v.replace(/(\d{3})(\d)/, '$1.$2');
   v = v.replace(/(\d{3})(\d{1,2})$/, '$1-$2');
-  cpfInputEl.value = v;
-  cpfInputEl.classList.remove('invalid');
+  cpfInput.value = v;
+  cpfInput.classList.remove('invalid');
   errorDiv.style.display = 'none';
 });
+cpfInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') startGame(); });
 
-function isValidCpfFormat(cpf) {
-  const digits = cpf.replace(/\D/g, '');
-  if (digits.length !== 11) return false;
-  if (/^(\d)\1{10}$/.test(digits)) return false; // all same digit
+function isValidCpf(cpf) {
+  const d = cpf.replace(/\D/g, '');
+  if (d.length !== 11 || /^(\d)\1{10}$/.test(d)) return false;
+  for (let t = 9; t < 11; t++) {
+    let sum = 0;
+    for (let i = 0; i < t; i++) sum += Number(d[i]) * (t + 1 - i);
+    if (((sum * 10) % 11) % 10 !== Number(d[t])) return false;
+  }
   return true;
 }
 
 function showError(msg) {
   errorDiv.textContent = msg;
   errorDiv.style.display = 'block';
-  cpfInputEl.classList.add('invalid');
+  cpfInput.classList.add('invalid');
 }
 
-/* ---------------- Flow control ---------------- */
-let currentPrize = null;
-let currentCode = null;
+function setLoading(on) {
+  startBtn.disabled = on;
+  startBtn.classList.toggle('loading', on);
+}
 
-function startGame() {
-  const cpf = cpfInputEl.value.trim();
+/* ---------------- Flow ---------------- */
+let currentCoupon = null;
 
-  if (!cpf) {
-    showError('Digite seu CPF para participar.');
-    return;
+async function startGame() {
+  const cpf = cpfInput.value.trim();
+  if (!cpf) return showError('Digite seu CPF para participar.');
+  if (!isValidCpf(cpf)) return showError('CPF inválido. Confira os números digitados.');
+
+  setLoading(true);
+  try {
+    const r = await fetch('/api/play', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cpf }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) return showError(data.error || 'Algo deu errado. Tente novamente.');
+
+    if (data.status === 'soldout') return show('soldout-section');
+
+    currentCoupon = data.coupon;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(currentCoupon));
+    fillCoupon(currentCoupon);
+
+    if (data.status === 'existing') {
+      $('result-headline').textContent = 'Você já participou! Este é o seu cupom:';
+      show('result-section');
+    } else {
+      $('result-headline').textContent = '🎉 Parabéns!';
+      show('scratch-section');
+      initScratchCanvas();
+    }
+  } catch (e) {
+    showError('Sem conexão. Verifique sua internet e tente novamente.');
+  } finally {
+    setLoading(false);
   }
-  if (!isValidCpfFormat(cpf)) {
-    showError('CPF inválido. Confira os números digitados.');
-    return;
-  }
-
-  const usedCPFs = JSON.parse(localStorage.getItem('bella_maria_cpfs') || '[]');
-  if (usedCPFs.includes(cpf)) {
-    showError('Este CPF já resgatou um prêmio!');
-    return;
-  }
-
-  usedCPFs.push(cpf);
-  localStorage.setItem('bella_maria_cpfs', JSON.stringify(usedCPFs));
-
-  currentPrize = getRandomPrize();
-  currentCode = generateCode();
-
-  document.getElementById('prize-name-under').innerText = currentPrize;
-  document.getElementById('prize-code-under').innerText = currentCode;
-
-  document.getElementById('form-section').style.display = 'none';
-  document.getElementById('scratch-section').style.display = 'block';
-
-  initScratchCanvas();
 }
 
 function revealPrize() {
-  document.getElementById('prize-name').innerText = currentPrize;
-  document.getElementById('prize-code').innerText = currentCode;
-
-  const shareText = encodeURIComponent(`Ganhei "${currentPrize}" na Bella Maria! Meu código de resgate é: ${currentCode}`);
-  document.getElementById('whatsapp-link').href = `https://api.whatsapp.com/send?text=${shareText}`;
-
-  document.getElementById('scratch-section').style.display = 'none';
-  document.getElementById('result-section').style.display = 'block';
+  show('result-section');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
 function resetGame() {
-  cpfInputEl.value = '';
-  currentPrize = null;
-  currentCode = null;
-  document.getElementById('result-section').style.display = 'none';
-  document.getElementById('form-section').style.display = 'block';
+  localStorage.removeItem(STORAGE_KEY);
+  cpfInput.value = '';
+  currentCoupon = null;
+  show('form-section');
 }
+
+startBtn.addEventListener('click', startGame);
+$('restartBtn').addEventListener('click', resetGame);
+$('restartBtn2').addEventListener('click', resetGame);
+
+// If this phone already revealed a coupon, show it again (e.g. page reopened).
+try {
+  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+  if (saved && saved.code) {
+    fillCoupon(saved);
+    $('result-headline').textContent = 'Seu cupom Bella Maria';
+    show('result-section');
+  }
+} catch (e) { /* ignore */ }
 
 /* ---------------- Scratch canvas ---------------- */
 function initScratchCanvas() {
-  const canvas = document.getElementById('scratchCanvas');
-  const wrap = document.getElementById('scratchWrap');
-  const ctx = canvas.getContext('2d');
+  const canvas = $('scratchCanvas');
+  const wrap = $('scratchWrap');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
-  function sizeCanvas() {
-    const rect = wrap.getBoundingClientRect();
-    canvas.width = rect.width;
-    canvas.height = rect.height;
-    drawFoil();
-  }
+  canvas.style.transition = '';
+  canvas.style.opacity = '1';
 
   function drawFoil() {
+    const rect = wrap.getBoundingClientRect();
+    canvas.width = Math.round(rect.width * dpr);
+    canvas.height = Math.round(rect.height * dpr);
     const w = canvas.width, h = canvas.height;
+
     const grad = ctx.createLinearGradient(0, 0, w, h);
     grad.addColorStop(0, '#e8cf8f');
     grad.addColorStop(0.35, '#c9a24b');
@@ -468,7 +573,6 @@ function initScratchCanvas() {
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
 
-    // diagonal shimmer lines
     ctx.strokeStyle = 'rgba(255,255,255,0.18)';
     ctx.lineWidth = Math.max(2, w * 0.01);
     for (let x = -h; x < w; x += Math.max(14, w * 0.06)) {
@@ -478,94 +582,97 @@ function initScratchCanvas() {
       ctx.stroke();
     }
 
-    // label
     ctx.fillStyle = 'rgba(52,28,48,0.85)';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = `700 ${Math.max(13, w * 0.045)}px Manrope, sans-serif`;
+    ctx.font = `700 ${Math.max(13, w * 0.055)}px Manrope, sans-serif`;
     ctx.fillText('RASPE AQUI ✦', w / 2, h / 2 - h * 0.06);
-    ctx.font = `400 ${Math.max(10, w * 0.03)}px Manrope, sans-serif`;
-    ctx.fillText('Bella Maria', w / 2, h / 2 + h * 0.08);
+    ctx.font = `italic 600 ${Math.max(12, w * 0.05)}px "Cormorant Garamond", serif`;
+    ctx.fillText('Bella Maria', w / 2, h / 2 + h * 0.09);
   }
 
-  sizeCanvas();
-  window.addEventListener('resize', sizeCanvas, { passive: true });
+  drawFoil();
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if (!revealed && !touched) drawFoil(); });
 
   let scratching = false;
   let revealed = false;
+  let touched = false;
   let lastCheck = 0;
+  let last = null;
 
   function getPos(e) {
     const rect = canvas.getBoundingClientRect();
-    const point = e.touches ? e.touches[0] : e;
+    const p = e.touches ? e.touches[0] : e;
     return {
-      x: (point.clientX - rect.left) * (canvas.width / rect.width),
-      y: (point.clientY - rect.top) * (canvas.height / rect.height)
+      x: (p.clientX - rect.left) * (canvas.width / rect.width),
+      y: (p.clientY - rect.top) * (canvas.height / rect.height),
     };
   }
 
-  function scratchAt(x, y) {
+  function radius() { return Math.max(canvas.width * 0.075, 24 * dpr); }
+
+  function scratchTo(p) {
     ctx.globalCompositeOperation = 'destination-out';
+    ctx.strokeStyle = '#000';
+    ctx.fillStyle = '#000';
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = radius() * 2;
     ctx.beginPath();
-    ctx.arc(x, y, Math.max(canvas.width * 0.07, 24), 0, Math.PI * 2);
+    if (last) { ctx.moveTo(last.x, last.y); ctx.lineTo(p.x, p.y); ctx.stroke(); }
+    ctx.arc(p.x, p.y, radius(), 0, Math.PI * 2);
     ctx.fill();
+    last = p;
   }
 
-  function checkProgress() {
+  function checkProgress(force) {
     const now = Date.now();
-    if (now - lastCheck < 150) return;
+    if (!force && now - lastCheck < 150) return;
     lastCheck = now;
-
-    const sampleSize = 40;
     const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-    let cleared = 0;
-    let total = 0;
-    const step = Math.max(1, Math.floor(canvas.width / sampleSize));
+    let cleared = 0, total = 0;
+    const step = Math.max(1, Math.floor(canvas.width / 40));
     for (let y = 0; y < canvas.height; y += step) {
       for (let x = 0; x < canvas.width; x += step) {
-        const idx = (y * canvas.width + x) * 4 + 3;
         total++;
-        if (data[idx] < 40) cleared++;
+        if (data[(y * canvas.width + x) * 4 + 3] < 40) cleared++;
       }
     }
-    if (total > 0 && cleared / total > 0.55 && !revealed) {
+    if (total && cleared / total > 0.5 && !revealed) {
       revealed = true;
-      finishReveal();
+      canvas.style.transition = 'opacity .5s ease';
+      canvas.style.opacity = '0';
+      setTimeout(revealPrize, 1400);
     }
   }
 
-  function finishReveal() {
-    canvas.style.transition = 'opacity .5s ease';
-    canvas.style.opacity = '0';
-    setTimeout(() => {
-      revealPrize();
-    }, 450);
-  }
-
-  function handleStart(e) {
+  function start(e) {
+    if (revealed) return;
     e.preventDefault();
     scratching = true;
-    const p = getPos(e);
-    scratchAt(p.x, p.y);
+    touched = true;
+    last = null;
+    scratchTo(getPos(e));
   }
-  function handleMove(e) {
-    if (!scratching) return;
+  function move(e) {
+    if (!scratching || revealed) return;
     e.preventDefault();
-    const p = getPos(e);
-    scratchAt(p.x, p.y);
-    checkProgress();
+    scratchTo(getPos(e));
+    checkProgress(false);
   }
-  function handleEnd() {
+  function end() {
+    if (!scratching) return;
     scratching = false;
-    checkProgress();
+    last = null;
+    checkProgress(true);
   }
 
-  canvas.addEventListener('mousedown', handleStart);
-  canvas.addEventListener('mousemove', handleMove);
-  window.addEventListener('mouseup', handleEnd);
-  canvas.addEventListener('touchstart', handleStart, { passive: false });
-  canvas.addEventListener('touchmove', handleMove, { passive: false });
-  canvas.addEventListener('touchend', handleEnd);
+  canvas.onmousedown = start;
+  canvas.onmousemove = move;
+  window.addEventListener('mouseup', end);
+  canvas.addEventListener('touchstart', start, { passive: false });
+  canvas.addEventListener('touchmove', move, { passive: false });
+  canvas.addEventListener('touchend', end);
 }
 </script>
 </body>

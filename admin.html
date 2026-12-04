@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex">
+<title>Bella Maria — Painel dos cupons</title>
+<style>
+  body{ font-family:system-ui, sans-serif; background:#fbf3ea; color:#2a1c22; margin:0; padding:24px 16px; }
+  .wrap{ max-width:640px; margin:0 auto; }
+  h1{ font-size:22px; margin:0 0 4px; color:#341c30; }
+  .muted{ color:#7a6a71; font-size:14px; }
+  form{ display:flex; gap:8px; margin:16px 0; }
+  input{ flex:1; padding:11px; border:1.5px solid #e6d9cf; border-radius:8px; font-size:16px; }
+  button{ padding:11px 16px; border:0; border-radius:8px; background:#4a2740; color:#e8cf8f; font-weight:700; cursor:pointer; }
+  .danger{ background:#c1544a; color:#fff; }
+  .stat{ font-size:18px; margin:8px 0 16px; }
+  table{ width:100%; border-collapse:collapse; background:#fff; border-radius:10px; overflow:hidden; font-size:14px; }
+  th, td{ padding:9px 10px; text-align:left; border-bottom:1px solid #eee3d9; }
+  th{ background:#f2d9d0; font-size:12px; text-transform:uppercase; letter-spacing:.05em; }
+  code{ font-weight:700; }
+  #err{ color:#c1544a; font-weight:600; }
+  .reset{ margin-top:28px; padding-top:16px; border-top:1px dashed #d9c7b9; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Painel dos cupons</h1>
+  <div class="muted">Confira quem ganhou cada cupom antes de aplicar o desconto no caixa.</div>
+  <form id="f">
+    <input id="key" type="password" placeholder="Senha do painel" autocomplete="current-password">
+    <button>Ver cupons</button>
+  </form>
+  <div id="err"></div>
+  <div id="out"></div>
+  <div class="reset" id="resetBox" style="display:none">
+    <div class="muted">Zerar apaga todos os ganhadores e devolve os 10 cupons. Use só depois dos testes, antes da ação começar.</div>
+    <p><button class="danger" id="resetBtn" type="button">Zerar e recomeçar</button></p>
+  </div>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+$('key').value = sessionStorage.getItem('bm_admin') || '';
+
+async function load(reset) {
+  const key = $('key').value;
+  sessionStorage.setItem('bm_admin', key);
+  $('err').textContent = '';
+  const r = await fetch('/api/admin?key=' + encodeURIComponent(key) + (reset ? '&reset=1' : ''), { method: reset ? 'POST' : 'GET' });
+  const d = await r.json();
+  if (!r.ok) { $('err').textContent = d.error || 'Erro'; $('out').innerHTML = ''; return; }
+  const rows = d.winners.map((w) => `<tr><td>${new Date(w.at).toLocaleString('pt-BR')}</td><td>${w.cpf}</td><td><b>R$ ${w.value}</b> (mín. R$ ${w.min})</td><td><code>${w.code}</code></td></tr>`).join('');
+  $('out').innerHTML = `<div class="stat"><b>${d.total - d.remaining}</b> de ${d.total} cupons sorteados · <b>${d.remaining}</b> restantes</div>` +
+    (rows ? `<table><tr><th>Quando</th><th>CPF</th><th>Cupom</th><th>Código</th></tr>${rows}</table>` : '<div class="muted">Ninguém jogou ainda.</div>');
+  $('resetBox').style.display = 'block';
+}
+$('f').addEventListener('submit', (e) => { e.preventDefault(); load(false); });
+$('resetBtn').addEventListener('click', () => {
+  if (confirm('Apagar todos os ganhadores e devolver os 10 cupons?')) load(true);
+});
+</script>
+</body>
+</html>

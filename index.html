@@ -377,7 +377,7 @@
       <div id="error" class="error-msg" role="alert"></div>
     </div>
     <button class="btn" id="startBtn" type="button"><span class="spinner"></span><span>Liberar minha raspadinha</span></button>
-    <div class="hint">Uma participação por CPF · Cupons limitados</div>
+    <div class="hint">Uma participação por CPF e por celular · Cupons limitados</div>
   </section>
 
   <!-- 2. Scratch -->
@@ -415,7 +415,6 @@
     <div class="actions">
       <a class="btn" href="https://share.google/uo3kHdt77GjsHDKCF" target="_blank" rel="noopener">📍 Como chegar à loja</a>
     </div>
-    <button class="restart" type="button" id="restartBtn">Voltar ao início</button>
   </section>
 
   <!-- 4. Sold out -->
@@ -431,7 +430,17 @@
 
 <script>
 const STORAGE_KEY = 'bella_maria_cupom_v2';
+const DEVICE_KEY = 'bella_maria_device';
 const $ = (id) => document.getElementById(id);
+
+function deviceId() {
+  let id = localStorage.getItem(DEVICE_KEY);
+  if (!id) {
+    id = (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2));
+    localStorage.setItem(DEVICE_KEY, id);
+  }
+  return id;
+}
 const sections = ['form-section', 'scratch-section', 'result-section', 'soldout-section'];
 
 function show(id) {
@@ -496,19 +505,22 @@ async function startGame() {
     const r = await fetch('/api/play', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ cpf }),
+      body: JSON.stringify({ cpf, device: deviceId() }),
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) return showError(data.error || 'Algo deu errado. Tente novamente.');
 
     if (data.status === 'soldout') return show('soldout-section');
+    if (data.status === 'device' && !data.coupon) return showError('Este aparelho já participou. É um cupom por celular.');
 
     currentCoupon = data.coupon;
     localStorage.setItem(STORAGE_KEY, JSON.stringify(currentCoupon));
     fillCoupon(currentCoupon);
 
-    if (data.status === 'existing') {
-      $('result-headline').textContent = 'Você já participou! Este é o seu cupom:';
+    if (data.status === 'existing' || data.status === 'device') {
+      $('result-headline').textContent = data.status === 'device'
+        ? 'Este celular já participou. É um cupom por aparelho:'
+        : 'Você já participou! Este é o seu cupom:';
       show('result-section');
     } else {
       $('result-headline').textContent = '🎉 Parabéns!';
@@ -535,7 +547,6 @@ function resetGame() {
 }
 
 startBtn.addEventListener('click', startGame);
-$('restartBtn').addEventListener('click', resetGame);
 $('restartBtn2').addEventListener('click', resetGame);
 
 // If this phone already revealed a coupon, show it again (e.g. page reopened).

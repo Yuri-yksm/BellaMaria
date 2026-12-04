@@ -12,7 +12,7 @@ module.exports = async (req, res) => {
 
   try {
     if (req.method === 'POST' && req.query.reset === '1') {
-      await redis(['DEL', KEYS.pool, KEYS.winners, KEYS.init]);
+      await redis(['DEL', KEYS.pool, KEYS.winners, KEYS.init, KEYS.devices]);
       await redis(['SADD', KEYS.pool, ...COUPONS.map((c) => c.id)]);
       await redis(['SET', KEYS.init, '1']);
     }

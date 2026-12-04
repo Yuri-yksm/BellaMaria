@@ -19,6 +19,7 @@ const KEYS = {
   pool: 'bm:pool',       // set of coupon ids still available
   winners: 'bm:winners', // hash cpf -> "couponId|code|timestamp"
   init: 'bm:init',       // flag: pool already seeded
+  devices: 'bm:devices', // hash deviceId -> cpf (one coupon per phone)
 };
 
 function redisConfig() {

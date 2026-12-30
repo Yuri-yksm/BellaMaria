@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { PER_SLOT, slotGroup, type Store } from './store.ts';
+import { PER_SLOT, slotGroup, type Post, type Store } from './store.ts';
+import { BUILT_IN, upcoming } from './seasons.ts';
 import type { Scheduler } from './scheduler.ts';
 import type { SimulatedPublisher } from './publisher.ts';
 import type { Push } from './push.ts';
@@ -126,13 +127,50 @@ export function createCore(o: CoreOptions): (r: Request) => Promise<Reply> {
     return { group: grp };
   }
 
+  /** Posts como as telas precisam: com o nome da data e com o que já foi vendido. */
+  function shown(posts: Post[]) {
+    const sold = new Set(store.photos().filter(p => p.sold).map(p => p.id));
+    const names = new Map(store.seasons().map(s => [s.id, s.name]));
+    return posts.map(p => ({ ...p, sold: sold.has(p.photoId), season: names.get(p.season) ?? '' }));
+  }
+  function seasons() {
+    const today = localParts(o.now()).day;
+    return store.seasons().map(s => ({ ...s, ...upcoming(s, today), custom: !BUILT_IN.some(b => b.id === s.id) }));
+  }
+  function seasonOf(v: unknown): string {
+    if (v === undefined || v === '') return '';
+    if (!store.seasons().some(s => s.id === v)) throw new HttpError(400, 'Essa data não existe mais. Recarregue a página.');
+    return v as string;
+  }
+  function saveSeason(b: Record<string, unknown>) {
+    const lead = Number(b.lead ?? 15);
+    if (!Number.isInteger(lead) || lead < 1 || lead > 120) throw new HttpError(400, 'Comece de 1 a 120 dias antes.');
+    if (b.id !== undefined) {
+      const old = store.seasons().find(s => s.id === b.id);
+      if (!old) throw new HttpError(404, 'Essa data não existe mais.');
+      store.saveSeason({ ...old, lead });
+      scheduler.replan(o.now());
+      return { id: old.id };
+    }
+    const name = typeof b.name === 'string' ? b.name.replace(/\s+/g, ' ').trim() : '';
+    if (!name || name.length > 30) throw new HttpError(400, 'Dê um nome de até 30 letras para a data.');
+    if (typeof b.date !== 'string' || !/^\d{2}-\d{2}$/.test(b.date) || !isDay(`2027-${b.date}`)) throw new HttpError(400, 'Escolha o dia e o mês.');
+    const all = store.seasons();
+    const same = all.find(s => s.name.toLowerCase() === name.toLowerCase());
+    if (same) throw new HttpError(409, `"${same.name}" já está na lista.`);
+    if (all.length >= 40) throw new HttpError(400, 'Há datas demais. Remova alguma.');
+    const id = randomUUID();
+    store.saveSeason({ id, name, date: b.date, lead });
+    return { id };
+  }
+
   async function route(r: Request, path: string, body: Record<string, unknown>): Promise<unknown> {
     const sw = /^\/posts\/([0-9a-f-]{36})\/swap$/.exec(path);
     if (sw && r.method === 'POST') {
       const post = store.post(sw[1]);
       if (!post) throw new HttpError(404, 'Essa foto não está mais no post.');
       if (!scheduler.swap(post.id)) throw new HttpError(409, 'Não há outra foto livre desse tema para esse dia.');
-      return { posts: store.group(post.grp) };
+      return { posts: shown(store.group(post.grp)) };
     }
     const m = /^\/groups\/([\w-]{1,40})(?:\/(publish|sent))?$/.exec(path);
     if (m) {
@@ -148,17 +186,26 @@ export function createCore(o: CoreOptions): (r: Request) => Promise<Reply> {
         if (body.channel !== 'whatsapp' && body.channel !== 'facebook') throw new HttpError(400, 'Rede inválida.');
         store.markSent(m[1], body.channel, body.sent === true);
       } else if (action !== 'GET ') throw new HttpError(404, 'Não encontrado.');
-      return { posts: store.group(m[1]) };
+      return { posts: shown(store.group(m[1])) };
     }
     switch (`${r.method} ${path}`) {
-      case 'GET /photos': return { photos: store.photos(), perDay: store.slots().length * PER_SLOT };
+      case 'GET /photos': return { photos: store.photos(), perDay: store.slots().length * PER_SLOT, seasons: seasons() };
       case 'POST /photos': {
         if (typeof body.source !== 'string' || !/^[0-9a-f]{64}$/.test(body.source)) throw new HttpError(400, 'Foto inválida. Recarregue a página.');
         const all = store.photos();
-        if (all.some(p => p.source === body.source)) return { added: false };
+        const season = seasonOf(body.season), theme = store.themeName(themeOf(body.theme));
+        const same = all.find(p => p.source === body.source);
+        // Enviar de novo uma foto vendida significa que o produto voltou.
+        if (same?.sold) {
+          store.setTheme(same.id, theme);
+          store.setSeason(same.id, season);
+          store.setSold(same.id, false);
+          return { added: true };
+        }
+        if (same) return { added: false };
         if (all.length >= MAX_PHOTOS) throw new HttpError(400, `A galeria está cheia (${MAX_PHOTOS} fotos). Exclua algumas.`);
         const image = await saveArt(body.image);
-        const added = store.addPhoto({ id: randomUUID(), image, source: body.source, createdAt: o.now(), theme: store.themeName(themeOf(body.theme)) });
+        const added = store.addPhoto({ id: randomUUID(), image, source: body.source, createdAt: o.now(), theme, season });
         if (!added) await o.files.del(image);
         return { added };
       }
@@ -166,8 +213,19 @@ export function createCore(o: CoreOptions): (r: Request) => Promise<Reply> {
         const ids = body.ids;
         if (!Array.isArray(ids) || !ids.length || ids.length > MAX_PHOTOS || !ids.every(i => typeof i === 'string' && UUID.test(i))) throw new HttpError(400, 'Escolha pelo menos uma foto.');
         if (body.remove === true) for (const id of ids) scheduler.removePhoto(id);
+        else if (typeof body.sold === 'boolean') scheduler.setSold(ids, body.sold, o.now());
+        else if (body.season !== undefined) scheduler.setSeason(ids, seasonOf(body.season), o.now());
         else scheduler.setTheme(ids, themeOf(body.theme), o.now());
         scheduler.fill(o.now());
+        return { ok: true };
+      }
+      case 'GET /seasons': return { seasons: seasons() };
+      case 'POST /seasons': return saveSeason(body);
+      case 'POST /seasons/remove': {
+        if (BUILT_IN.some(b => b.id === body.id)) throw new HttpError(400, 'Essa data faz parte do sistema.');
+        // Sem a data, essas fotos sairiam o ano todo.
+        if (store.photos().some(p => p.season === body.id)) throw new HttpError(409, 'Há fotos guardadas nessa data. Mude ou exclua essas fotos antes.');
+        store.removeSeason(String(body.id));
         return { ok: true };
       }
       case 'POST /fill': scheduler.replan(o.now()); return { ok: true };
@@ -175,10 +233,10 @@ export function createCore(o: CoreOptions): (r: Request) => Promise<Reply> {
         const now = localParts(o.now());
         const day = r.query.get('day') ?? now.day;
         if (!isDay(day)) throw new HttpError(400, 'Dia inválido.');
-        return { day, now, slots: store.slots(), posts: store.day(day), perSlot: PER_SLOT, simulate: o.simulator.mode };
+        return { day, now, slots: store.slots(), posts: shown(store.day(day)), perSlot: PER_SLOT, simulate: o.simulator.mode };
       }
       case 'POST /posts': return createPost(body);
-      case 'GET /history': return { posts: store.history() };
+      case 'GET /history': return { posts: shown(store.history()) };
       case 'GET /slots': return { slots: store.slots() };
       case 'PUT /slots': {
         const s = body.slots;

@@ -1,15 +1,16 @@
 import { DatabaseSync } from 'node:sqlite';
 import { toMs } from './time.ts';
+import { BUILT_IN, type Season } from './seasons.ts';
 
 export type IgStatus = 'scheduled' | 'publishing' | 'published' | 'failed' | 'uncertain' | 'late';
 /** Cada linha é um story. Os stories do mesmo horário têm o mesmo `grp`. */
 export type NewPost = {
   id: string; grp: string; pos: number; day: string; time: string; kind: 'slot' | 'now'; image: string;
-  createdAt: number; photoId?: string; theme?: string;
+  createdAt: number; photoId?: string; theme?: string; season?: string;
 };
-export type Photo = { id: string; image: string; source: string; createdAt: number; lastUsed: string; theme: string };
+export type Photo = { id: string; image: string; source: string; createdAt: number; lastUsed: string; theme: string; season: string; sold: number };
 export type Post = NewPost & {
-  photoId: string; theme: string; dueAt: number; igStatus: IgStatus; igError: string; igRef: string; waSent: boolean; fbSent: boolean;
+  photoId: string; theme: string; season: string; dueAt: number; igStatus: IgStatus; igError: string; igRef: string; waSent: boolean; fbSent: boolean;
 };
 export type Channel = 'whatsapp' | 'facebook';
 
@@ -48,6 +49,9 @@ export class Store {
     for (const t of ['posts', 'photos'])
       if (!this.#db.prepare(`SELECT 1 FROM pragma_table_info('${t}') WHERE name = 'theme'`).get())
         this.#db.exec(`ALTER TABLE ${t} ADD COLUMN theme TEXT NOT NULL DEFAULT ''`);
+    for (const [t, col, type] of [['posts', 'season', "TEXT NOT NULL DEFAULT ''"], ['photos', 'season', "TEXT NOT NULL DEFAULT ''"], ['photos', 'sold', 'INTEGER NOT NULL DEFAULT 0']])
+      if (!this.#db.prepare(`SELECT 1 FROM pragma_table_info('${t}') WHERE name = '${col}'`).get())
+        this.#db.exec(`ALTER TABLE ${t} ADD COLUMN ${col} ${type}`);
     this.#db.exec('DROP INDEX IF EXISTS one_per_slot; CREATE UNIQUE INDEX IF NOT EXISTS one_per_place ON posts(grp, pos);');
   }
 
@@ -79,9 +83,9 @@ export class Store {
   setSlots(slots: string[]) { this.setSetting('slots', JSON.stringify([...new Set(slots)].sort())); }
 
   addPost(p: NewPost) {
-    this.#db.prepare(`INSERT INTO posts (id, day, time, kind, dueAt, image, createdAt, photoId, grp, pos, theme)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(p.id, p.day, p.time, p.kind, toMs(p.day, p.time), p.image, p.createdAt, p.photoId ?? '', p.grp, p.pos, p.theme ?? '');
+    this.#db.prepare(`INSERT INTO posts (id, day, time, kind, dueAt, image, createdAt, photoId, grp, pos, theme, season)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(p.id, p.day, p.time, p.kind, toMs(p.day, p.time), p.image, p.createdAt, p.photoId ?? '', p.grp, p.pos, p.theme ?? '', p.season ?? '');
   }
   #post(r: Record<string, unknown>): Post {
     return { ...r, waSent: !!r.waSent, fbSent: !!r.fbSent } as Post;
@@ -129,9 +133,9 @@ export class Store {
   }
 
   /** false se a mesma foto já estava na galeria. */
-  addPhoto(p: Omit<Photo, 'lastUsed' | 'theme'> & { theme?: string }): boolean {
-    return this.#db.prepare('INSERT INTO photos (id, image, source, createdAt, theme) VALUES (?, ?, ?, ?, ?) ON CONFLICT(source) DO NOTHING')
-      .run(p.id, p.image, p.source, p.createdAt, p.theme ?? '').changes === 1;
+  addPhoto(p: Omit<Photo, 'lastUsed' | 'theme' | 'season' | 'sold'> & { theme?: string; season?: string }): boolean {
+    return this.#db.prepare('INSERT INTO photos (id, image, source, createdAt, theme, season) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(source) DO NOTHING')
+      .run(p.id, p.image, p.source, p.createdAt, p.theme ?? '', p.season ?? '').changes === 1;
   }
   photos(): Photo[] {
     return this.#db.prepare('SELECT * FROM photos ORDER BY createdAt DESC, id').all() as Photo[];
@@ -143,6 +147,17 @@ export class Store {
     this.#db.prepare("UPDATE photos SET lastUsed = coalesce((SELECT max(day) FROM posts WHERE photoId = photos.id), '') WHERE id = ?").run(id);
   }
   setTheme(id: string, theme: string) { this.#db.prepare('UPDATE photos SET theme = ? WHERE id = ?').run(theme, id); }
+  setSeason(id: string, season: string) { this.#db.prepare('UPDATE photos SET season = ? WHERE id = ?').run(season, id); }
+  setSold(id: string, sold: boolean) { this.#db.prepare('UPDATE photos SET sold = ? WHERE id = ?').run(sold ? 1 : 0, id); }
+
+  /** As datas prontas, com a antecedência que a loja escolheu, e as criadas por ela. */
+  seasons(): Season[] {
+    const saved: Season[] = JSON.parse(this.setting('seasons') ?? '[]');
+    return [...BUILT_IN.map(b => ({ ...b, lead: saved.find(s => s.id === b.id)?.lead ?? b.lead })), ...saved.filter(s => !BUILT_IN.some(b => b.id === s.id))];
+  }
+  saveSeason(s: Season) { this.setSetting('seasons', JSON.stringify([...this.seasons().filter(x => x.id !== s.id), s])); }
+  removeSeason(id: string) { this.setSetting('seasons', JSON.stringify(this.seasons().filter(x => x.id !== id))); }
+
   /** Usa o nome que já existe quando só mudam acentos ou maiúsculas. */
   themeName(name: string): string {
     const plain = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/g, ' ').trim();

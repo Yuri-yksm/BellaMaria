@@ -4,6 +4,7 @@ import { Store, slotGroup } from '../src/store.ts';
 import { SimulatedPublisher } from '../src/publisher.ts';
 import { Scheduler } from '../src/scheduler.ts';
 import { toMs } from '../src/time.ts';
+import { BUILT_IN, dateIn, upcoming } from '../src/seasons.ts';
 
 const D = (n: number) => `2026-12-${String(n).padStart(2, '0')}`;
 const MORNING = toMs(D(10), '07:00');
@@ -173,4 +174,48 @@ test('mudar o tema refaz os horários futuros; trocar respeita o tema', () => {
   const p = store.day(D(10)).find(x => x.theme === 'Luvas')!;
   s.swap(p.id);
   assert.equal(store.photos().find(x => x.id === store.post(p.id)!.photoId)!.theme, 'Luvas');
+});
+
+test('datas que mudam todo ano', () => {
+  const on = (id: string, y: number) => dateIn(BUILT_IN.find(s => s.id === id)!, y);
+  assert.deepEqual([on('pascoa', 2026), on('pascoa', 2027), on('pascoa', 2028)], ['2026-04-05', '2027-03-28', '2028-04-16']);
+  assert.deepEqual([on('maes', 2026), on('maes', 2027), on('pais', 2026), on('pais', 2027)], ['2026-05-10', '2027-05-09', '2026-08-09', '2027-08-08']);
+  const natal = BUILT_IN.find(s => s.id === 'natal')!;
+  assert.equal(upcoming(natal, '2026-12-25').active, true);
+  assert.deepEqual(upcoming(natal, '2026-12-26'), { date: '2027-12-25', from: '2027-11-25', active: false });
+});
+
+test('foto de data especial só sai na época, na frente, e volta no ano seguinte', async () => {
+  const { store, s } = themed({ Chocolates: 300 });
+  for (let i = 0; i < 5; i++) store.addPhoto({ id: `n${i}`, image: `n${i}.jpg`, source: `n${i}`, createdAt: 0, theme: 'Chocolates', season: 'natal' });
+  const days: string[] = [];
+  const start = toMs('2026-11-20', '07:00');
+  for (let d = 0; d < 400; d++) {
+    const day = new Date(start + d * 86_400_000).toISOString().slice(0, 10);
+    await s.tick(start + d * 86_400_000);
+    const xmas = store.day(day).filter(p => p.season === 'natal');
+    if (!xmas.length) continue;
+    days.push(day);
+    // Saem juntas, sem se misturar com o chocolate comum.
+    assert.equal(xmas.length, 5);
+    assert.equal(new Set(xmas.map(p => p.grp)).size, 1);
+  }
+  assert.ok(days.every(d => d.slice(5) >= '11-25' && d.slice(5) <= '12-25'), days.join());
+  assert.equal(days[0], '2026-11-25');
+  assert.ok(days.includes('2027-11-25'));
+  // Com só 5 fotos, não repete todo dia.
+  assert.equal(days[1], '2026-11-28');
+});
+
+test('vendido sai dos próximos posts, dá lugar a outra do tema e pode voltar', () => {
+  const { store, s } = themed({ Luvas: 60 });
+  s.fill(MORNING);
+  const p = store.day(D(10))[0];
+  s.setSold([p.photoId], true, MORNING);
+  assert.ok(![...photos(store, D(10)), ...photos(store, D(11))].includes(p.photoId));
+  assert.deepEqual(perSlot(store, D(10)), [5, 5, 5, 5, 5]);
+  s.replan(MORNING);
+  assert.ok(![...photos(store, D(10)), ...photos(store, D(11))].includes(p.photoId));
+  s.setSold([p.photoId], false, MORNING);
+  assert.equal(store.photos().find(x => x.id === p.photoId)!.sold, 0);
 });

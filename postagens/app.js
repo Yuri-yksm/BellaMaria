@@ -81,7 +81,7 @@ function row(posts, extra) {
   const [text, cls] = status(posts), p = posts[0];
   return h('a', { className: `row ${cls}`, href: `#/post/${p.grp}` },
     h('span', { className: 'time' }, p.time),
-    h('span', { className: 'what' }, h('strong', {}, text), h('span', {}, (p.theme ? `${p.theme}, ` : '') + (extra || plural(posts.length)))),
+    h('span', { className: 'what' }, h('strong', {}, text), h('span', {}, ([p.season, p.theme].filter(Boolean).map(x => `${x}, `).join('')) + (extra || plural(posts.length)))),
     h('span', { className: 'thumbs' }, posts.slice(0, 3).map(x => h('img', { src: `/postagens/media/${x.image}`, alt: '', loading: 'lazy' }))));
 }
 
@@ -106,7 +106,7 @@ const isPhone = /iPhone|iPad/.test(navigator.userAgent);
 const canPush = 'PushManager' in window && 'serviceWorker' in navigator && 'Notification' in window;
 
 async function dayScreen(mine, day) {
-  const [d, { photos, perDay }] = await Promise.all([api('GET', '/day' + (day ? `?day=${day}` : '')), api('GET', '/photos')]);
+  const [d, { photos, perDay, seasons }] = await Promise.all([api('GET', '/day' + (day ? `?day=${day}` : '')), api('GET', '/photos')]);
   // Não apaga um aviso de foto com problema antes de a pessoa ler.
   if (mine !== view || dirty || document.querySelector('.drop li')) return;
   const now = `${d.now.day} ${d.now.time}`;
@@ -124,7 +124,7 @@ async function dayScreen(mine, day) {
       h('h1', {}, dayName(d.day, d.now.day)),
       h('a', { href: `#/dia/${shift(d.day, 1)}`, 'aria-label': 'Próximo dia' }, '›')),
     !photos.length && h('section', { className: 'start' }, h('h2', {}, 'Comece colocando as fotos'),
-      h('p', {}, `Escolha o tema e as fotos dele, um tema de cada vez. O sistema programa ${d.perSlot} do mesmo tema em cada horário, ${perDay} por dia.`), uploader(mine, photos)),
+      h('p', {}, `Escolha o tema e as fotos dele, um tema de cada vez. O sistema programa ${d.perSlot} do mesmo tema em cada horário, ${perDay} por dia.`), uploader(mine, photos, seasons)),
     (canPush ? Notification.permission === 'default' : isPhone) && h('a', { className: 'hint', href: '#/ajustes' }, 'Ative os avisos para ser lembrado em cada horário'),
     h('div', { className: 'rows' }, rows),
     d.day === d.now.day && h('a', { className: 'button secondary', href: '#/novo' }, 'Publicar algo agora'));
@@ -182,14 +182,15 @@ async function postScreen(mine, grp) {
   // As imagens precisam estar prontas antes do toque: o iPhone só abre o menu de envio na hora do toque.
   let files = [];
   const load = async () => {
-    files = (await Promise.all(posts.map(async (p, i) => {
+    files = (await Promise.all(posts.filter(p => !p.sold).map(async (p, i) => {
       const r = await fetch(`/postagens/media/${p.image}`).catch(() => null);
       return r?.ok ? new File([await r.blob()], `bella-maria-${i + 1}.jpg`, { type: 'image/jpeg' }) : null;
     }))).filter(Boolean);
   };
   await load();
   if (mine !== view) return;
-  const ready = () => { if (files.length < posts.length) throw new Error('Nem todas as fotos carregaram. Recarregue a página.'); };
+  const left = () => posts.filter(p => !p.sold);
+  const ready = () => { if (files.length < left().length) throw new Error('Nem todas as fotos carregaram. Recarregue a página.'); };
   const canShare = () => files.length > 0 && !!navigator.canShare?.({ files });
 
   const save = async () => {
@@ -211,9 +212,19 @@ async function postScreen(mine, grp) {
   const manual = (channel, name, key) => {
     const sent = posts[0][key];
     return h('section', { className: 'channel' },
-      h('div', {}, h('h2', {}, name), h('p', {}, sent ? 'Enviado' : `Falta enviar ${plural(posts.length)}`)),
-      !sent && button(`Enviar no ${name}`, 'primary', share(name), 'Abrindo…'),
+      h('div', {}, h('h2', {}, name), h('p', {}, sent ? 'Enviado' : left().length ? `Falta enviar ${plural(left().length)}` : 'As fotos deste post já foram vendidas')),
+      !sent && left().length > 0 && button(`Enviar no ${name}`, 'primary', share(name), 'Abrindo…'),
       button(sent ? 'Desfazer' : 'Já enviei', 'quiet', update('POST', `/groups/${grp}/sent`, { channel, sent: !sent })));
+  };
+
+  const sell = async p => {
+    if (!confirm('Marcar como vendido? A foto sai da galeria e dos próximos posts. O que já foi publicado continua nas redes.')) return;
+    await api('POST', '/photos/edit', { ids: [p.photoId], sold: true });
+    // Sem outra foto do tema, o post programado pode ter ficado vazio.
+    const r = await api('GET', `/groups/${grp}`).catch(() => null);
+    if (!r) return go(`#/dia/${p.day}`);
+    posts = r.posts; await load();
+    if (mine === view) { toast('Marcado como vendido.'); render(); }
   };
 
   function render() {
@@ -223,10 +234,11 @@ async function postScreen(mine, grp) {
     const done = posts.filter(p => p.igStatus === 'published').length;
     const reason = s === 'failed' ? posts.find(p => p.igError)?.igError : '';
     show(h('header', { className: 'back' }, h('a', { href: `#/dia/${day}`, 'aria-label': 'Voltar' }, '‹'), h('h1', {}, `Post das ${posts[0].time}`)),
-      posts[0].theme && h('p', { className: 'note' }, `Tema: ${posts[0].theme}`),
+      (posts[0].theme || posts[0].season) && h('p', { className: 'note' }, [posts[0].season, posts[0].theme].filter(Boolean).join(', ')),
       h('div', { className: 'strip' }, posts.map((p, i) => h('figure', {},
         h('img', { className: 'art', src: `/postagens/media/${p.image}`, alt: `Foto ${i + 1}` }),
-        p.igStatus === 'scheduled' && p.photoId && button('Trocar', 'quiet', async () => { ({ posts } = await api('POST', `/posts/${p.id}/swap`, {})); await load(); if (mine === view) render(); }, '…')))),
+        p.igStatus === 'scheduled' && p.photoId && button('Trocar', 'quiet', async () => { ({ posts } = await api('POST', `/posts/${p.id}/swap`, {})); await load(); if (mine === view) render(); }, '…'),
+        p.sold ? h('span', { className: 'soldtag' }, 'Vendido') : p.photoId && s !== 'publishing' && button('Vendido', 'quiet', () => sell(p), '…')))),
       h('section', { className: 'channel' },
         h('div', {}, h('h2', {}, 'Instagram'), h('p', { className: ['failed', 'uncertain', 'late'].includes(s) ? 'error' : '' },
           (done && done < posts.length ? `${done} de ${posts.length} publicadas. ` : '') + IG[s] + (reason ? `: ${reason}` : ''))),
@@ -270,19 +282,40 @@ function themePicker(id, photos) {
   } };
 }
 
-function uploader(mine, existing) {
+const br = day => day.split('-').reverse().slice(0, 2).join('/');
+/** Quando a foto sai: o ano todo ou perto de uma data, que pode ser criada aqui mesmo. */
+function seasonPicker(id, seasons) {
+  const name = h('input', { maxLength: 30, placeholder: 'Nome da data', 'aria-label': 'Nome da data' });
+  const date = h('input', { type: 'date', 'aria-label': 'Dia e mês' });
+  const extra = h('div', { className: 'newdate', hidden: true }, name, date, h('p', { className: 'note' }, 'O ano não importa: ela se repete sempre.'));
+  const select = h('select', { id, onchange: () => { extra.hidden = select.value !== '+'; if (!extra.hidden) name.focus(); } },
+    h('option', { value: '' }, 'O ano todo'),
+    [...seasons].sort((a, b) => a.date.localeCompare(b.date)).map(s => h('option', { value: s.id }, `Só perto de: ${s.name} (${br(s.date)})`)),
+    h('option', { value: '+' }, 'Criar outra data…'));
+  return { nodes: [select, extra], async read() {
+    if (select.value !== '+') return select.value;
+    if (!name.value.trim() || !date.value) throw new Error('Preencha o nome e o dia da data.');
+    const made = await api('POST', '/seasons', { name: name.value, date: date.value.slice(5) });
+    // Se algo falhar depois, tocar de novo não cria a data outra vez.
+    select.append(h('option', { value: made.id }, name.value)); select.value = made.id; extra.hidden = true;
+    return made.id;
+  } };
+}
+
+function uploader(mine, existing, seasons) {
   const theme = themePicker('theme', existing);
+  const when = seasonPicker('season', seasons);
   const progress = h('p', { className: 'note', role: 'status' });
   const problems = h('ul', { className: 'error', role: 'alert' });
   const input = h('input', { type: 'file', id: 'photo', accept: 'image/*', multiple: true, className: 'visually-hidden', onchange: () => add([...input.files]) });
   async function add(files) {
     if (!files.length || input.disabled) return;
-    let name;
-    try { name = theme.read(); } catch (e) { input.value = ''; problems.replaceChildren(h('li', {}, e.message)); return; }
+    let name, season;
+    try { name = theme.read(); season = await when.read(); } catch (e) { input.value = ''; problems.replaceChildren(h('li', {}, e.message)); return; }
     input.disabled = true; dirty = true; problems.replaceChildren();
     const canvas = document.createElement('canvas');
     let added = 0, repeated = 0;
-    const known = new Set(existing.map(p => p.source));
+    const known = new Set(existing.filter(p => !p.sold).map(p => p.source));
     // Abastecer o mês demora alguns minutos: mantém a tela acesa.
     const awake = await navigator.wakeLock?.request('screen').catch(() => null);
     for (const [i, f] of files.entries()) {
@@ -291,7 +324,7 @@ function uploader(mine, existing) {
         const source = await sha256(f);
         if (known.has(source)) { repeated++; continue; }
         drawArt(canvas, await loadPhoto(f));
-        (await api('POST', '/photos', { source, theme: name, image: toBase64(canvas) })).added ? added++ : repeated++;
+        (await api('POST', '/photos', { source, theme: name, season, image: toBase64(canvas) })).added ? added++ : repeated++;
       } catch (e) { problems.append(h('li', {}, `${f.name}: ${e.message}`)); }
     }
     awake?.release().catch(() => {});
@@ -304,37 +337,46 @@ function uploader(mine, existing) {
     toast(result); route();
   }
   return h('div', { className: 'drop', ondragover: e => { e.preventDefault(); }, ondrop: e => { e.preventDefault(); add([...e.dataTransfer.files]); } },
-    h('label', { htmlFor: 'theme' }, 'Tema destas fotos'), theme.nodes, input, h('label', { htmlFor: 'photo', className: 'button primary' }, 'Adicionar fotos'), h('p', { className: 'note' }, 'No computador, também dá para arrastar as fotos até aqui.'), progress, problems);
+    h('label', { htmlFor: 'theme' }, 'Tema destas fotos'), theme.nodes, h('label', { htmlFor: 'season' }, 'Quando postar'), when.nodes, input, h('label', { htmlFor: 'photo', className: 'button primary' }, 'Adicionar fotos'), h('p', { className: 'note' }, 'No computador, também dá para arrastar as fotos até aqui.'), progress, problems);
 }
 
 async function photosScreen(mine) {
-  const { photos, perDay } = await api('GET', '/photos');
+  const { photos, perDay, seasons } = await api('GET', '/photos');
   if (mine !== view) return;
-  const n = photos.length, days = Math.floor(n / perDay);
-  const count = !n ? `O sistema usa ${perDay} fotos por dia, 5 do mesmo tema em cada horário. Para um mês sem repetir, são ${perDay * 30}.`
+  const usable = photos.filter(p => !p.sold && !p.season);
+  const kept = photos.filter(p => !p.sold && p.season).length;
+  const n = usable.length, days = Math.floor(n / perDay);
+  const count = !n && !photos.length ? `O sistema usa ${perDay} fotos por dia, 5 do mesmo tema em cada horário. Para um mês sem repetir, são ${perDay * 30}.`
     : n < perDay ? `${plural(n)}. Um dia completo usa ${perDay}: ${perDay - n === 1 ? 'falta 1' : `faltam ${perDay - n}`}.`
     : `${n} fotos. Dá para ${days === 1 ? '1 dia' : `${days} dias`} sem repetir.`;
-  const fresh = photos.filter(p => !p.lastUsed).length;
+  const fresh = usable.filter(p => !p.lastUsed).length;
   const picked = new Set();
-  const change = themePicker('newtheme', photos);
+  const change = themePicker('newtheme', photos), changeWhen = seasonPicker('newseason', seasons);
   const barText = h('strong', {});
   const edit = body => async () => {
-    await api('POST', '/photos/edit', { ids: [...picked], ...body() });
+    await api('POST', '/photos/edit', { ids: [...picked], ...await body() });
     route();
   };
-  const bar = h('div', { className: 'pickbar', hidden: true }, barText, h('label', { htmlFor: 'newtheme' }, 'Mudar o tema para'), change.nodes,
-    h('div', { className: 'actions' }, button('Mudar tema', 'primary', edit(() => ({ theme: change.read() })), 'Mudando…'),
-      button('Excluir', 'quiet danger', async () => {
-        if (!confirm(`Excluir ${plural(picked.size)} da galeria? Também saem dos posts programados.`)) return;
-        await edit(() => ({ remove: true }))();
-      }, 'Excluindo…')));
-  const refresh = () => { bar.hidden = !picked.size; barText.textContent = picked.size === 1 ? '1 foto marcada' : `${picked.size} fotos marcadas`; };
+  const isSold = () => [...picked].some(id => photos.find(p => p.id === id)?.sold);
+  const soldButton = button('Vendido', 'primary', () => edit(() => ({ sold: true }))(), 'Marcando…');
+  const backButton = button('Voltar para a galeria', 'primary', () => edit(() => ({ sold: false }))(), 'Voltando…');
+  const changes = h('details', {}, h('summary', {}, 'Mudar tema ou data'),
+    h('label', { htmlFor: 'newtheme' }, 'Tema'), change.nodes, button('Mudar tema', 'secondary', edit(() => ({ theme: change.read() })), 'Mudando…'),
+    h('label', { htmlFor: 'newseason' }, 'Quando postar'), changeWhen.nodes, button('Mudar data', 'secondary', edit(async () => ({ season: await changeWhen.read() })), 'Mudando…'));
+  const bar = h('div', { className: 'pickbar', hidden: true }, barText, soldButton, backButton, changes,
+    button('Excluir', 'quiet danger', async () => {
+      if (!confirm(`Excluir ${plural(picked.size)} para sempre? Também saem dos posts programados.`)) return;
+      await edit(() => ({ remove: true }))();
+    }, 'Excluindo…'));
+  const refresh = () => {
+    bar.hidden = !picked.size; barText.textContent = picked.size === 1 ? '1 foto marcada' : `${picked.size} fotos marcadas`;
+    soldButton.hidden = isSold(); backButton.hidden = !isSold(); changes.hidden = isSold();
+  };
   const tile = p => h('li', {}, h('label', {},
     h('input', { type: 'checkbox', onchange: e => { e.target.checked ? picked.add(p.id) : picked.delete(p.id); refresh(); } }),
     h('img', { src: `/postagens/media/${p.image}`, alt: 'Foto da galeria', loading: 'lazy' }),
-    h('span', {}, p.lastUsed ? `Dia ${p.lastUsed.split('-').reverse().slice(0, 2).join('/')}` : 'Nova')));
-  const section = theme => {
-    const list = photos.filter(p => p.theme === theme);
+    h('span', {}, p.lastUsed ? `Dia ${br(p.lastUsed)}` : 'Nova')));
+  const section = (name, note, list) => {
     const grid = h('ul', { className: 'gallery' });
     let shownTiles = 0;
     const more = h('button', { type: 'button', className: 'secondary', onclick: () => add() }, 'Mostrar mais');
@@ -346,12 +388,18 @@ async function photosScreen(mine) {
       for (const c of grid.querySelectorAll('input')) c.checked = on;
       refresh();
     } }, 'Marcar todas');
-    return h('details', { className: 'theme', ontoggle: () => { if (!shownTiles) add(); } }, h('summary', {}, h('strong', {}, themeLabel(theme)), ` ${plural(list.length)}`), all, grid, more);
+    return h('details', { className: 'theme', ontoggle: () => { if (!shownTiles) add(); } }, h('summary', {}, h('strong', {}, name), ` ${plural(list.length)}`, note && h('span', { className: 'when' }, note)), all, grid, more);
   };
   const themes = [...new Set(photos.map(p => p.theme))].sort((a, b) => !a - !b || a.localeCompare(b, 'pt-BR'));
-  const sections = themes.map(section);
+  const sections = themes.filter(t => usable.some(p => p.theme === t)).map(t => section(themeLabel(t), '', usable.filter(p => p.theme === t)));
+  for (const s of [...seasons].sort((a, b) => a.date.localeCompare(b.date))) {
+    const list = photos.filter(p => !p.sold && p.season === s.id);
+    if (list.length) sections.push(section(s.name, s.active ? `Saindo até ${br(s.date)}` : `Guardadas. Saem de ${br(s.from)} a ${br(s.date)}`, list));
+  }
+  const sold = photos.filter(p => p.sold);
+  if (sold.length) sections.push(section('Vendidos', 'Não saem mais. Marque para devolver à galeria.', sold));
   if (sections.length === 1) sections[0].open = true;
-  show(h('h1', {}, 'Fotos'), h('p', { className: 'note' }, count + (n ? ` ${fresh === 1 ? '1 ainda não foi programada' : `${fresh} ainda não foram programadas`}.` : '')), uploader(mine, photos), sections, bar);
+  show(h('h1', {}, 'Fotos'), h('p', { className: 'note' }, count + (n ? ` ${fresh === 1 ? '1 ainda não foi programada' : `${fresh} ainda não foram programadas`}.` : '') + (kept ? ` Mais ${plural(kept)} para datas especiais.` : '')), uploader(mine, photos, seasons), sections, bar);
 }
 
 /* ---------- Histórico ---------- */
@@ -376,7 +424,7 @@ async function enablePush() {
 }
 
 async function settingsScreen(mine) {
-  const [{ slots }, { simulate }] = await Promise.all([api('GET', '/slots'), api('GET', '/day')]);
+  const [{ slots }, { simulate }, { seasons }] = await Promise.all([api('GET', '/slots'), api('GET', '/day'), api('GET', '/seasons')]);
   if (mine !== view) return;
   const list = h('div', { className: 'slots' });
   const add = value => {
@@ -396,6 +444,12 @@ async function settingsScreen(mine) {
         button('Salvar horários', 'primary', async () => {
           await api('PUT', '/slots', { slots: [...list.querySelectorAll('input')].map(i => i.value) }); toast('Horários salvos.'); route();
         }))),
+    h('section', {}, h('h2', {}, 'Datas especiais'), h('p', {}, 'Quantos dias antes as fotos de cada data começam a sair. Elas param no dia seguinte à data e voltam no próximo ano.'),
+      h('div', { className: 'dates' }, [...seasons].sort((a, b) => a.date.localeCompare(b.date)).map(s => h('div', {},
+        h('label', { htmlFor: `lead-${s.id}` }, s.name, h('span', {}, br(s.date))),
+        h('input', { id: `lead-${s.id}`, type: 'number', min: 1, max: 120, value: s.lead, onchange: e => api('POST', '/seasons', { id: s.id, lead: Number(e.target.value) }).then(() => toast('Salvo.'), x => toast(x.message)) }),
+        s.custom && button('Remover', 'quiet', async () => { await api('POST', '/seasons/remove', { id: s.id }); route(); })))),
+      h('p', { className: 'note' }, 'Para criar outra data, use "Quando postar" ao adicionar fotos.')),
     h('section', {}, h('h2', {}, 'Segurança'), h('p', {}, 'Perdeu um celular ou recebeu um aviso de acesso que não foi seu? Saia de todos.'),
       h('div', { className: 'actions' }, button('Sair deste aparelho', 'secondary', async () => { await api('POST', '/logout', {}); loginScreen(); }, 'Saindo…'),
         button('Sair de todos os aparelhos', 'secondary', async () => {

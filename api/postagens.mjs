@@ -4552,10 +4552,10 @@ var require_token_util = __commonJS({
       return authConfig.expiresAt >= nowInSeconds + bufferInSeconds;
     }
     var CLI_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-    function assertCliId(value, kind) {
+    function assertCliId(value, kind2) {
       if (!CLI_ID_PATTERN.test(value)) {
         throw new import_token_error.VercelOidcTokenError(
-          `Failed to refresh OIDC token: ${JSON.stringify(value)} is not a valid ${kind} ID or name. Try re-linking your project with \`vc link\``
+          `Failed to refresh OIDC token: ${JSON.stringify(value)} is not a valid ${kind2} ID or name. Try re-linking your project with \`vc link\``
         );
       }
     }
@@ -13462,8 +13462,8 @@ import { DatabaseSync } from "node:sqlite";
 // src/time.ts
 var OFFSET = 3 * 36e5;
 function localParts(ms) {
-  const iso = new Date(ms - OFFSET).toISOString();
-  return { day: iso.slice(0, 10), time: iso.slice(11, 16) };
+  const iso2 = new Date(ms - OFFSET).toISOString();
+  return { day: iso2.slice(0, 10), time: iso2.slice(11, 16) };
 }
 function toMs(day, time) {
   return Date.parse(`${day}T${time}:00-03:00`);
@@ -13474,6 +13474,42 @@ var isDay = (v) => {
   const ms = toMs(v, "12:00");
   return !Number.isNaN(ms) && localParts(ms).day === v;
 };
+
+// src/seasons.ts
+var BUILT_IN = [
+  { id: "mulher", name: "Dia da Mulher", date: "03-08", lead: 10 },
+  { id: "pascoa", name: "P\xE1scoa", date: "easter", lead: 30 },
+  { id: "maes", name: "Dia das M\xE3es", date: "mothers", lead: 15 },
+  { id: "namorados", name: "Dia dos Namorados", date: "06-12", lead: 15 },
+  { id: "pais", name: "Dia dos Pais", date: "fathers", lead: 15 },
+  { id: "criancas", name: "Dia das Crian\xE7as", date: "10-12", lead: 15 },
+  { id: "natal", name: "Natal", date: "12-25", lead: 30 }
+];
+var iso = (ms) => new Date(ms).toISOString().slice(0, 10);
+var addDays = (day, n) => iso(Date.parse(day) + n * 864e5);
+function secondSunday(year, month) {
+  const first = new Date(Date.UTC(year, month - 1, 1)).getUTCDay();
+  return iso(Date.UTC(year, month - 1, 8 + (7 - first) % 7));
+}
+function easter(y) {
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100;
+  const h = (19 * a + b - Math.floor(b / 4) - Math.floor((b - Math.floor((b + 8) / 25) + 1) / 3) + 15) % 30;
+  const l = (32 + 2 * (b % 4) + 2 * Math.floor(c / 4) - h - c % 4) % 7;
+  const n = h + l - 7 * Math.floor((a + 11 * h + 22 * l) / 451) + 114;
+  return iso(Date.UTC(y, Math.floor(n / 31) - 1, n % 31 + 1));
+}
+function dateIn(s, year) {
+  if (s.date === "easter") return easter(year);
+  if (s.date === "mothers") return secondSunday(year, 5);
+  if (s.date === "fathers") return secondSunday(year, 8);
+  return `${year}-${s.date}`;
+}
+function upcoming(s, day) {
+  const year = Number(day.slice(0, 4));
+  const date = dateIn(s, year) >= day ? dateIn(s, year) : dateIn(s, year + 1);
+  const from = addDays(date, -s.lead);
+  return { date, from, active: day >= from };
+}
 
 // src/store.ts
 var PER_SLOT = 5;
@@ -13507,6 +13543,9 @@ var Store = class _Store {
     for (const t of ["posts", "photos"])
       if (!this.#db.prepare(`SELECT 1 FROM pragma_table_info('${t}') WHERE name = 'theme'`).get())
         this.#db.exec(`ALTER TABLE ${t} ADD COLUMN theme TEXT NOT NULL DEFAULT ''`);
+    for (const [t, col, type] of [["posts", "season", "TEXT NOT NULL DEFAULT ''"], ["photos", "season", "TEXT NOT NULL DEFAULT ''"], ["photos", "sold", "INTEGER NOT NULL DEFAULT 0"]])
+      if (!this.#db.prepare(`SELECT 1 FROM pragma_table_info('${t}') WHERE name = '${col}'`).get())
+        this.#db.exec(`ALTER TABLE ${t} ADD COLUMN ${col} ${type}`);
     this.#db.exec("DROP INDEX IF EXISTS one_per_slot; CREATE UNIQUE INDEX IF NOT EXISTS one_per_place ON posts(grp, pos);");
   }
   /** Todo o conteúdo, para guardar fora do programa. */
@@ -13540,8 +13579,8 @@ var Store = class _Store {
     this.setSetting("slots", JSON.stringify([...new Set(slots)].sort()));
   }
   addPost(p) {
-    this.#db.prepare(`INSERT INTO posts (id, day, time, kind, dueAt, image, createdAt, photoId, grp, pos, theme)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(p.id, p.day, p.time, p.kind, toMs(p.day, p.time), p.image, p.createdAt, p.photoId ?? "", p.grp, p.pos, p.theme ?? "");
+    this.#db.prepare(`INSERT INTO posts (id, day, time, kind, dueAt, image, createdAt, photoId, grp, pos, theme, season)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(p.id, p.day, p.time, p.kind, toMs(p.day, p.time), p.image, p.createdAt, p.photoId ?? "", p.grp, p.pos, p.theme ?? "", p.season ?? "");
   }
   #post(r) {
     return { ...r, waSent: !!r.waSent, fbSent: !!r.fbSent };
@@ -13587,7 +13626,7 @@ var Store = class _Store {
   }
   /** false se a mesma foto já estava na galeria. */
   addPhoto(p) {
-    return this.#db.prepare("INSERT INTO photos (id, image, source, createdAt, theme) VALUES (?, ?, ?, ?, ?) ON CONFLICT(source) DO NOTHING").run(p.id, p.image, p.source, p.createdAt, p.theme ?? "").changes === 1;
+    return this.#db.prepare("INSERT INTO photos (id, image, source, createdAt, theme, season) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(source) DO NOTHING").run(p.id, p.image, p.source, p.createdAt, p.theme ?? "", p.season ?? "").changes === 1;
   }
   photos() {
     return this.#db.prepare("SELECT * FROM photos ORDER BY createdAt DESC, id").all();
@@ -13604,6 +13643,23 @@ var Store = class _Store {
   }
   setTheme(id, theme) {
     this.#db.prepare("UPDATE photos SET theme = ? WHERE id = ?").run(theme, id);
+  }
+  setSeason(id, season) {
+    this.#db.prepare("UPDATE photos SET season = ? WHERE id = ?").run(season, id);
+  }
+  setSold(id, sold) {
+    this.#db.prepare("UPDATE photos SET sold = ? WHERE id = ?").run(sold ? 1 : 0, id);
+  }
+  /** As datas prontas, com a antecedência que a loja escolheu, e as criadas por ela. */
+  seasons() {
+    const saved = JSON.parse(this.setting("seasons") ?? "[]");
+    return [...BUILT_IN.map((b) => ({ ...b, lead: saved.find((s) => s.id === b.id)?.lead ?? b.lead })), ...saved.filter((s) => !BUILT_IN.some((b) => b.id === s.id))];
+  }
+  saveSeason(s) {
+    this.setSetting("seasons", JSON.stringify([...this.seasons().filter((x) => x.id !== s.id), s]));
+  }
+  removeSeason(id) {
+    this.setSetting("seasons", JSON.stringify(this.seasons().filter((x) => x.id !== id)));
   }
   /** Usa o nome que já existe quando só mudam acentos ou maiúsculas. */
   themeName(name) {
@@ -13695,6 +13751,8 @@ var REMIND = 30 * 6e4;
 var DAY = 864e5;
 var KEEP = 45 * DAY;
 var LOW_DAYS = 3;
+var SEASON_REST = 3;
+var kind = (p) => `${p.season}|${p.theme}`;
 var Scheduler = class {
   #store;
   #publisher;
@@ -13733,26 +13791,28 @@ var Scheduler = class {
   }
   #fillDay(day, now) {
     const free = this.#free(day);
-    const plan = this.#store.slots().filter((time) => toMs(day, time) > now && !this.#store.isSkipped(day, time)).map((time) => ({ time, grp: slotGroup(day, time), posts: this.#store.group(slotGroup(day, time)) })).filter((s) => s.posts.every((p) => p.photoId)).map((s) => ({ time: s.time, grp: s.grp, places: new Set(s.posts.map((p) => p.pos)), theme: s.posts[0]?.theme }));
-    const chooseTheme = () => {
+    const plan = this.#store.slots().filter((time) => toMs(day, time) > now && !this.#store.isSkipped(day, time)).map((time) => ({ time, grp: slotGroup(day, time), posts: this.#store.group(slotGroup(day, time)) })).filter((s) => s.posts.every((p) => p.photoId)).map((s) => ({ time: s.time, grp: s.grp, places: new Set(s.posts.map((p) => p.pos)), kind: s.posts[0] ? kind(s.posts[0]) : void 0 }));
+    const chooseKind = () => {
       const themes = /* @__PURE__ */ new Map();
-      for (const p of free) themes.set(p.theme, [...themes.get(p.theme) ?? [], p]);
-      const options = [...themes].map(([theme, photos]) => {
-        const same2 = plan.filter((s) => s.theme === theme);
+      for (const p of free) themes.set(kind(p), [...themes.get(kind(p)) ?? [], p]);
+      const options = [...themes].map(([key, photos]) => {
+        const same2 = plan.filter((s) => s.kind === key);
         const promised = same2.reduce((n, s) => n + PER_SLOT - s.places.size, 0);
         const left = photos.slice(promised, promised + PER_SLOT);
-        return { theme, count: left.length, last: left.at(-1)?.lastUsed ?? "", today: same2.length, r: Math.random() };
+        const last = left.at(-1)?.lastUsed ?? "";
+        const first = !!photos[0].season && !!left.length && !same2.length && last <= addDays(day, -SEASON_REST);
+        return { key, first, count: left.length, last, today: same2.length, r: Math.random() };
       });
-      options.sort((a, b) => b.count - a.count || a.last.localeCompare(b.last) || a.today - b.today || a.r - b.r);
-      return options[0]?.theme;
+      options.sort((a, b) => +b.first - +a.first || b.count - a.count || a.last.localeCompare(b.last) || a.today - b.today || a.r - b.r);
+      return options[0]?.key;
     };
     for (let pos = 0; pos < PER_SLOT; pos++) for (const s of plan) {
       if (s.places.has(pos)) continue;
-      s.theme ??= chooseTheme();
-      const i = free.findIndex((p) => p.theme === s.theme);
+      s.kind ??= chooseKind();
+      const i = free.findIndex((p) => kind(p) === s.kind);
       if (i < 0) continue;
       const [photo] = free.splice(i, 1);
-      this.#store.addPost({ id: randomUUID(), grp: s.grp, pos, day, time: s.time, kind: "slot", image: photo.image, photoId: photo.id, theme: photo.theme, createdAt: now });
+      this.#store.addPost({ id: randomUUID(), grp: s.grp, pos, day, time: s.time, kind: "slot", image: photo.image, photoId: photo.id, theme: photo.theme, season: photo.season, createdAt: now });
       this.#store.markUsed(photo.id, day);
       s.places.add(pos);
     }
@@ -13772,7 +13832,7 @@ var Scheduler = class {
   swap(id) {
     const post = this.#store.post(id);
     if (post?.igStatus !== "scheduled") return false;
-    const photo = this.#free(post.day).find((p) => p.theme === post.theme);
+    const photo = this.#free(post.day).find((p) => kind(p) === kind(post));
     if (!photo || !this.#store.swapPhoto(id, photo)) return false;
     this.#store.markUsed(photo.id, post.day);
     this.#store.releasePhoto(post.photoId);
@@ -13794,10 +13854,26 @@ var Scheduler = class {
     for (const id of ids) this.#store.setTheme(id, name);
     this.replan(now);
   }
+  /** "O ano todo" é season vazio. */
+  setSeason(ids, season, now) {
+    for (const id of ids) this.#store.setSeason(id, season);
+    this.replan(now);
+  }
+  /** Vendido sai dos próximos posts, mas fica guardado: pode voltar ao estoque. */
+  setSold(ids, sold, now) {
+    for (const id of ids) {
+      this.#store.setSold(id, sold);
+      if (!sold) continue;
+      for (const p of this.#store.scheduledWith(id)) this.#store.remove(p.id);
+      this.#store.releasePhoto(id);
+    }
+    this.fill(now);
+  }
   /** Fotos ainda fora desse dia, das paradas há mais tempo para as mais recentes; empates são sorteados. */
   #free(day) {
     const used = new Set(this.#store.day(day).map((p) => p.photoId));
-    return this.#store.photos().filter((p) => !used.has(p.id)).map((p) => ({ p, r: Math.random() })).sort((a, b) => a.p.lastUsed.localeCompare(b.p.lastUsed) || a.r - b.r).map((x) => x.p);
+    const open2 = /* @__PURE__ */ new Set(["", ...this.#store.seasons().filter((s) => upcoming(s, day).active).map((s) => s.id)]);
+    return this.#store.photos().filter((p) => !p.sold && open2.has(p.season) && !used.has(p.id)).map((p) => ({ p, r: Math.random() })).sort((a, b) => a.p.lastUsed.localeCompare(b.p.lastUsed) || a.r - b.r).map((x) => x.p);
   }
   /** Tira a foto da galeria e dos posts ainda não publicados. */
   removePhoto(id) {
@@ -13881,7 +13957,7 @@ var Scheduler = class {
     }
   }
   async #warnLow() {
-    const fresh = this.#store.photos().filter((p) => !p.lastUsed).length;
+    const fresh = this.#store.photos().filter((p) => !p.lastUsed && !p.sold && !p.season).length;
     const low = fresh <= this.#store.slots().length * PER_SLOT * LOW_DAYS;
     const armed = this.#store.setting("lowArmed") === "1";
     if (low === armed) this.#store.setSetting("lowArmed", low ? "0" : "1");
@@ -15206,10 +15282,10 @@ function createCore(o) {
   async function createPost(b) {
     const { id, group } = b;
     if (typeof id !== "string" || !UUID.test(id)) throw new HttpError(400, "Post inv\xE1lido. Recarregue a p\xE1gina.");
-    const kind = b.kind === "now" ? "now" : "slot";
+    const kind2 = b.kind === "now" ? "now" : "slot";
     const now = o.now();
     let day, time, grp;
-    if (kind === "now") {
+    if (kind2 === "now") {
       if (typeof group !== "string" || !UUID.test(group)) throw new HttpError(400, "Post inv\xE1lido. Recarregue a p\xE1gina.");
       const first = store.group(group)[0];
       ({ day, time } = first ?? localParts(now));
@@ -15220,7 +15296,7 @@ function createCore(o) {
       grp = slotGroup(day, time);
     }
     if (!store.post(id)) {
-      if (kind === "slot" && toMs(day, time) <= now) throw new HttpError(400, "Esse hor\xE1rio j\xE1 passou. Escolha outro ou publique agora.");
+      if (kind2 === "slot" && toMs(day, time) <= now) throw new HttpError(400, "Esse hor\xE1rio j\xE1 passou. Escolha outro ou publique agora.");
       const free = () => {
         const used = new Set(store.group(grp).map((p) => p.pos));
         const pos = Array.from({ length: PER_SLOT }, (_, i) => i).find((i) => !used.has(i));
@@ -15230,7 +15306,7 @@ function createCore(o) {
       free();
       const image = await saveArt(b.image);
       try {
-        if (!store.post(id)) store.addPost({ id, grp, pos: free(), day, time, kind, image, createdAt: now });
+        if (!store.post(id)) store.addPost({ id, grp, pos: free(), day, time, kind: kind2, image, createdAt: now });
         else await o.files.del(image);
       } catch (e) {
         await o.files.del(image);
@@ -15239,13 +15315,48 @@ function createCore(o) {
     }
     return { group: grp };
   }
+  function shown(posts) {
+    const sold = new Set(store.photos().filter((p) => p.sold).map((p) => p.id));
+    const names = new Map(store.seasons().map((s) => [s.id, s.name]));
+    return posts.map((p) => ({ ...p, sold: sold.has(p.photoId), season: names.get(p.season) ?? "" }));
+  }
+  function seasons() {
+    const today = localParts(o.now()).day;
+    return store.seasons().map((s) => ({ ...s, ...upcoming(s, today), custom: !BUILT_IN.some((b) => b.id === s.id) }));
+  }
+  function seasonOf(v) {
+    if (v === void 0 || v === "") return "";
+    if (!store.seasons().some((s) => s.id === v)) throw new HttpError(400, "Essa data n\xE3o existe mais. Recarregue a p\xE1gina.");
+    return v;
+  }
+  function saveSeason(b) {
+    const lead = Number(b.lead ?? 15);
+    if (!Number.isInteger(lead) || lead < 1 || lead > 120) throw new HttpError(400, "Comece de 1 a 120 dias antes.");
+    if (b.id !== void 0) {
+      const old = store.seasons().find((s) => s.id === b.id);
+      if (!old) throw new HttpError(404, "Essa data n\xE3o existe mais.");
+      store.saveSeason({ ...old, lead });
+      scheduler.replan(o.now());
+      return { id: old.id };
+    }
+    const name = typeof b.name === "string" ? b.name.replace(/\s+/g, " ").trim() : "";
+    if (!name || name.length > 30) throw new HttpError(400, "D\xEA um nome de at\xE9 30 letras para a data.");
+    if (typeof b.date !== "string" || !/^\d{2}-\d{2}$/.test(b.date) || !isDay(`2027-${b.date}`)) throw new HttpError(400, "Escolha o dia e o m\xEAs.");
+    const all = store.seasons();
+    const same2 = all.find((s) => s.name.toLowerCase() === name.toLowerCase());
+    if (same2) throw new HttpError(409, `"${same2.name}" j\xE1 est\xE1 na lista.`);
+    if (all.length >= 40) throw new HttpError(400, "H\xE1 datas demais. Remova alguma.");
+    const id = randomUUID2();
+    store.saveSeason({ id, name, date: b.date, lead });
+    return { id };
+  }
   async function route(r, path, body) {
     const sw = /^\/posts\/([0-9a-f-]{36})\/swap$/.exec(path);
     if (sw && r.method === "POST") {
       const post = store.post(sw[1]);
       if (!post) throw new HttpError(404, "Essa foto n\xE3o est\xE1 mais no post.");
       if (!scheduler.swap(post.id)) throw new HttpError(409, "N\xE3o h\xE1 outra foto livre desse tema para esse dia.");
-      return { posts: store.group(post.grp) };
+      return { posts: shown(store.group(post.grp)) };
     }
     const m = /^\/groups\/([\w-]{1,40})(?:\/(publish|sent))?$/.exec(path);
     if (m) {
@@ -15261,18 +15372,26 @@ function createCore(o) {
         if (body.channel !== "whatsapp" && body.channel !== "facebook") throw new HttpError(400, "Rede inv\xE1lida.");
         store.markSent(m[1], body.channel, body.sent === true);
       } else if (action !== "GET ") throw new HttpError(404, "N\xE3o encontrado.");
-      return { posts: store.group(m[1]) };
+      return { posts: shown(store.group(m[1])) };
     }
     switch (`${r.method} ${path}`) {
       case "GET /photos":
-        return { photos: store.photos(), perDay: store.slots().length * PER_SLOT };
+        return { photos: store.photos(), perDay: store.slots().length * PER_SLOT, seasons: seasons() };
       case "POST /photos": {
         if (typeof body.source !== "string" || !/^[0-9a-f]{64}$/.test(body.source)) throw new HttpError(400, "Foto inv\xE1lida. Recarregue a p\xE1gina.");
         const all = store.photos();
-        if (all.some((p) => p.source === body.source)) return { added: false };
+        const season = seasonOf(body.season), theme = store.themeName(themeOf(body.theme));
+        const same2 = all.find((p) => p.source === body.source);
+        if (same2?.sold) {
+          store.setTheme(same2.id, theme);
+          store.setSeason(same2.id, season);
+          store.setSold(same2.id, false);
+          return { added: true };
+        }
+        if (same2) return { added: false };
         if (all.length >= MAX_PHOTOS) throw new HttpError(400, `A galeria est\xE1 cheia (${MAX_PHOTOS} fotos). Exclua algumas.`);
         const image = await saveArt(body.image);
-        const added = store.addPhoto({ id: randomUUID2(), image, source: body.source, createdAt: o.now(), theme: store.themeName(themeOf(body.theme)) });
+        const added = store.addPhoto({ id: randomUUID2(), image, source: body.source, createdAt: o.now(), theme, season });
         if (!added) await o.files.del(image);
         return { added };
       }
@@ -15280,8 +15399,20 @@ function createCore(o) {
         const ids = body.ids;
         if (!Array.isArray(ids) || !ids.length || ids.length > MAX_PHOTOS || !ids.every((i) => typeof i === "string" && UUID.test(i))) throw new HttpError(400, "Escolha pelo menos uma foto.");
         if (body.remove === true) for (const id of ids) scheduler.removePhoto(id);
+        else if (typeof body.sold === "boolean") scheduler.setSold(ids, body.sold, o.now());
+        else if (body.season !== void 0) scheduler.setSeason(ids, seasonOf(body.season), o.now());
         else scheduler.setTheme(ids, themeOf(body.theme), o.now());
         scheduler.fill(o.now());
+        return { ok: true };
+      }
+      case "GET /seasons":
+        return { seasons: seasons() };
+      case "POST /seasons":
+        return saveSeason(body);
+      case "POST /seasons/remove": {
+        if (BUILT_IN.some((b) => b.id === body.id)) throw new HttpError(400, "Essa data faz parte do sistema.");
+        if (store.photos().some((p) => p.season === body.id)) throw new HttpError(409, "H\xE1 fotos guardadas nessa data. Mude ou exclua essas fotos antes.");
+        store.removeSeason(String(body.id));
         return { ok: true };
       }
       case "POST /fill":
@@ -15291,12 +15422,12 @@ function createCore(o) {
         const now = localParts(o.now());
         const day = r.query.get("day") ?? now.day;
         if (!isDay(day)) throw new HttpError(400, "Dia inv\xE1lido.");
-        return { day, now, slots: store.slots(), posts: store.day(day), perSlot: PER_SLOT, simulate: o.simulator.mode };
+        return { day, now, slots: store.slots(), posts: shown(store.day(day)), perSlot: PER_SLOT, simulate: o.simulator.mode };
       }
       case "POST /posts":
         return createPost(body);
       case "GET /history":
-        return { posts: store.history() };
+        return { posts: shown(store.history()) };
       case "GET /slots":
         return { slots: store.slots() };
       case "PUT /slots": {

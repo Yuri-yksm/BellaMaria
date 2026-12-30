@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { PER_SLOT, slotGroup, type IgStatus, type Photo, type Post, type Store } from './store.ts';
 import { UncertainError, type Publisher } from './publisher.ts';
 import { localParts, toMs } from './time.ts';
+import { addDays, upcoming } from './seasons.ts';
 
 export type Notice = { title: string; body: string; group?: string };
 
@@ -11,6 +12,10 @@ const DAY = 86_400_000;
 const KEEP = 45 * DAY;
 /** Avisa quando as fotos ainda não usadas cobrem só estes dias. */
 const LOW_DAYS = 3;
+/** Na época, o mesmo conjunto de fotos da data descansa estes dias antes de voltar na frente das outras. */
+const SEASON_REST = 3;
+/** Fotos do mesmo tema e da mesma data especial saem juntas. */
+const kind = (p: { season: string; theme: string }) => `${p.season}|${p.theme}`;
 
 export class Scheduler {
   #store: Store;
@@ -59,30 +64,32 @@ export class Scheduler {
       .map(time => ({ time, grp: slotGroup(day, time), posts: this.#store.group(slotGroup(day, time)) }))
       // Horário montado à mão fica como a pessoa deixou.
       .filter(s => s.posts.every(p => p.photoId))
-      .map(s => ({ time: s.time, grp: s.grp, places: new Set(s.posts.map(p => p.pos)), theme: s.posts[0]?.theme as string | undefined }));
+      .map(s => ({ time: s.time, grp: s.grp, places: new Set(s.posts.map(p => p.pos)), kind: s.posts[0] ? kind(s.posts[0]) : undefined as string | undefined }));
 
-    const chooseTheme = (): string | undefined => {
+    const chooseKind = (): string | undefined => {
       const themes = new Map<string, Photo[]>();
-      for (const p of free) themes.set(p.theme, [...(themes.get(p.theme) ?? []), p]);
-      const options = [...themes].map(([theme, photos]) => {
-        const same = plan.filter(s => s.theme === theme);
+      for (const p of free) themes.set(kind(p), [...(themes.get(kind(p)) ?? []), p]);
+      const options = [...themes].map(([key, photos]) => {
+        const same = plan.filter(s => s.kind === key);
         const promised = same.reduce((n, s) => n + PER_SLOT - s.places.size, 0);
         const left = photos.slice(promised, promised + PER_SLOT);
-        return { theme, count: left.length, last: left.at(-1)?.lastUsed ?? '', today: same.length, r: Math.random() };
+        const last = left.at(-1)?.lastUsed ?? '';
+        const first = !!photos[0].season && !!left.length && !same.length && last <= addDays(day, -SEASON_REST);
+        return { key, first, count: left.length, last, today: same.length, r: Math.random() };
       });
-      // Primeiro quem completa as 5; depois o tema parado há mais tempo; depois o que menos saiu no dia.
-      options.sort((a, b) => b.count - a.count || a.last.localeCompare(b.last) || a.today - b.today || a.r - b.r);
-      return options[0]?.theme;
+      // Na época, a data especial vem na frente. Depois, quem completa as 5; depois o tema parado há mais tempo; depois o que menos saiu no dia.
+      options.sort((a, b) => +b.first - +a.first || b.count - a.count || a.last.localeCompare(b.last) || a.today - b.today || a.r - b.r);
+      return options[0]?.key;
     };
 
     // Uma foto por horário a cada volta: com poucas fotos, mais horários recebem alguma.
     for (let pos = 0; pos < PER_SLOT; pos++) for (const s of plan) {
       if (s.places.has(pos)) continue;
-      s.theme ??= chooseTheme();
-      const i = free.findIndex(p => p.theme === s.theme);
+      s.kind ??= chooseKind();
+      const i = free.findIndex(p => kind(p) === s.kind);
       if (i < 0) continue;
       const [photo] = free.splice(i, 1);
-      this.#store.addPost({ id: randomUUID(), grp: s.grp, pos, day, time: s.time, kind: 'slot', image: photo.image, photoId: photo.id, theme: photo.theme, createdAt: now });
+      this.#store.addPost({ id: randomUUID(), grp: s.grp, pos, day, time: s.time, kind: 'slot', image: photo.image, photoId: photo.id, theme: photo.theme, season: photo.season, createdAt: now });
       this.#store.markUsed(photo.id, day);
       s.places.add(pos);
     }
@@ -105,7 +112,7 @@ export class Scheduler {
   swap(id: string): boolean {
     const post = this.#store.post(id);
     if (post?.igStatus !== 'scheduled') return false;
-    const photo = this.#free(post.day).find(p => p.theme === post.theme);
+    const photo = this.#free(post.day).find(p => kind(p) === kind(post));
     if (!photo || !this.#store.swapPhoto(id, photo)) return false;
     this.#store.markUsed(photo.id, post.day);
     this.#store.releasePhoto(post.photoId);
@@ -130,10 +137,28 @@ export class Scheduler {
     this.replan(now);
   }
 
+  /** "O ano todo" é season vazio. */
+  setSeason(ids: string[], season: string, now: number) {
+    for (const id of ids) this.#store.setSeason(id, season);
+    this.replan(now);
+  }
+
+  /** Vendido sai dos próximos posts, mas fica guardado: pode voltar ao estoque. */
+  setSold(ids: string[], sold: boolean, now: number) {
+    for (const id of ids) {
+      this.#store.setSold(id, sold);
+      if (!sold) continue;
+      for (const p of this.#store.scheduledWith(id)) this.#store.remove(p.id);
+      this.#store.releasePhoto(id);
+    }
+    this.fill(now);
+  }
+
   /** Fotos ainda fora desse dia, das paradas há mais tempo para as mais recentes; empates são sorteados. */
   #free(day: string): Photo[] {
     const used = new Set(this.#store.day(day).map(p => p.photoId));
-    return this.#store.photos().filter(p => !used.has(p.id)).map(p => ({ p, r: Math.random() }))
+    const open = new Set(['', ...this.#store.seasons().filter(s => upcoming(s, day).active).map(s => s.id)]);
+    return this.#store.photos().filter(p => !p.sold && open.has(p.season) && !used.has(p.id)).map(p => ({ p, r: Math.random() }))
       .sort((a, b) => a.p.lastUsed.localeCompare(b.p.lastUsed) || a.r - b.r).map(x => x.p);
   }
 
@@ -226,7 +251,7 @@ export class Scheduler {
   }
 
   async #warnLow() {
-    const fresh = this.#store.photos().filter(p => !p.lastUsed).length;
+    const fresh = this.#store.photos().filter(p => !p.lastUsed && !p.sold && !p.season).length;
     const low = fresh <= this.#store.slots().length * PER_SLOT * LOW_DAYS;
     const armed = this.#store.setting('lowArmed') === '1';
     if (low === armed) this.#store.setSetting('lowArmed', low ? '0' : '1');

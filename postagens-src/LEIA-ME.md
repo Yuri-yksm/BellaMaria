@@ -3,6 +3,8 @@
 Área da equipe em `/postagens`, separada da raspadinha. A loja coloca as fotos todas juntas, e o sistema escolhe
 5 para cada horário, todas do mesmo tema, 25 diferentes por dia. **O Instagram ainda é simulado.**
 
+Foto marcada como vendida sai dos próximos posts e pode voltar. Foto de data especial só sai perto da data (`src/seasons.ts`) e volta no ano seguinte.
+
 ## Testar neste computador
 
 Precisa do Node 24. Nesta pasta: `npm install` e `npm run teste`. Abra http://localhost:3210.

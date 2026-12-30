@@ -1,0 +1,8 @@
+node_modules/
+postagens-src/data/
+.env
+.env.*
+!postagens-src/.env.teste
+*segredos*.txt
+.vercel
+.claude/

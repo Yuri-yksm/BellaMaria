@@ -1,7 +1,7 @@
 # Postagens da Bella Maria
 
 Área da equipe em `/postagens`, separada da raspadinha. A loja coloca as fotos todas juntas, e o sistema escolhe
-5 diferentes por dia, uma para cada horário. **O Instagram ainda é simulado.**
+5 para cada horário, todas do mesmo tema, 25 diferentes por dia. **O Instagram ainda é simulado.**
 
 ## Testar neste computador
 

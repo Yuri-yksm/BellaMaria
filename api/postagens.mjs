@@ -13476,6 +13476,8 @@ var isDay = (v) => {
 };
 
 // src/store.ts
+var PER_SLOT = 5;
+var slotGroup = (day, time) => `h-${day}-${time.replace(":", "")}`;
 var TABLES = ["posts", "photos", "skipped", "reminders", "subscriptions", "sessions", "tries", "settings"];
 var DEFAULT_SLOTS = ["08:00", "12:00", "15:30", "18:00", "21:00"];
 var Store = class _Store {
@@ -13489,7 +13491,6 @@ var Store = class _Store {
         dueAt INTEGER NOT NULL, image TEXT NOT NULL, createdAt INTEGER NOT NULL, igStatus TEXT NOT NULL DEFAULT 'scheduled',
         igError TEXT NOT NULL DEFAULT '', igRef TEXT NOT NULL DEFAULT '',
         waSent INTEGER NOT NULL DEFAULT 0, fbSent INTEGER NOT NULL DEFAULT 0);
-      CREATE UNIQUE INDEX IF NOT EXISTS one_per_slot ON posts(day, time) WHERE kind = 'slot';
       CREATE INDEX IF NOT EXISTS by_due ON posts(igStatus, dueAt);
       CREATE TABLE IF NOT EXISTS photos (id TEXT PRIMARY KEY, image TEXT NOT NULL, source TEXT NOT NULL UNIQUE,
         createdAt INTEGER NOT NULL, lastUsed TEXT NOT NULL DEFAULT '');
@@ -13501,6 +13502,12 @@ var Store = class _Store {
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);`);
     if (!this.#db.prepare("SELECT 1 FROM pragma_table_info('posts') WHERE name = 'photoId'").get())
       this.#db.exec("ALTER TABLE posts ADD COLUMN photoId TEXT NOT NULL DEFAULT ''");
+    if (!this.#db.prepare("SELECT 1 FROM pragma_table_info('posts') WHERE name = 'grp'").get())
+      this.#db.exec("ALTER TABLE posts ADD COLUMN grp TEXT NOT NULL DEFAULT ''; ALTER TABLE posts ADD COLUMN pos INTEGER NOT NULL DEFAULT 0; UPDATE posts SET grp = id;");
+    for (const t of ["posts", "photos"])
+      if (!this.#db.prepare(`SELECT 1 FROM pragma_table_info('${t}') WHERE name = 'theme'`).get())
+        this.#db.exec(`ALTER TABLE ${t} ADD COLUMN theme TEXT NOT NULL DEFAULT ''`);
+    this.#db.exec("DROP INDEX IF EXISTS one_per_slot; CREATE UNIQUE INDEX IF NOT EXISTS one_per_place ON posts(grp, pos);");
   }
   /** Todo o conteúdo, para guardar fora do programa. */
   dump() {
@@ -13533,8 +13540,8 @@ var Store = class _Store {
     this.setSetting("slots", JSON.stringify([...new Set(slots)].sort()));
   }
   addPost(p) {
-    this.#db.prepare(`INSERT INTO posts (id, day, time, kind, dueAt, image, createdAt, photoId)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(p.id, p.day, p.time, p.kind, toMs(p.day, p.time), p.image, p.createdAt, p.photoId ?? "");
+    this.#db.prepare(`INSERT INTO posts (id, day, time, kind, dueAt, image, createdAt, photoId, grp, pos, theme)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(p.id, p.day, p.time, p.kind, toMs(p.day, p.time), p.image, p.createdAt, p.photoId ?? "", p.grp, p.pos, p.theme ?? "");
   }
   #post(r) {
     return { ...r, waSent: !!r.waSent, fbSent: !!r.fbSent };
@@ -13544,13 +13551,16 @@ var Store = class _Store {
     return r ? this.#post(r) : null;
   }
   day(day) {
-    return this.#db.prepare("SELECT * FROM posts WHERE day = ? ORDER BY time, createdAt").all(day).map((r) => this.#post(r));
+    return this.#db.prepare("SELECT * FROM posts WHERE day = ? ORDER BY time, grp, pos").all(day).map((r) => this.#post(r));
+  }
+  group(grp) {
+    return this.#db.prepare("SELECT * FROM posts WHERE grp = ? ORDER BY pos").all(grp).map((r) => this.#post(r));
   }
   history() {
-    return this.#db.prepare("SELECT * FROM posts WHERE igStatus <> 'scheduled' ORDER BY dueAt DESC, createdAt DESC").all().map((r) => this.#post(r));
+    return this.#db.prepare("SELECT * FROM posts WHERE igStatus <> 'scheduled' ORDER BY dueAt DESC, grp, pos").all().map((r) => this.#post(r));
   }
   withStatus(status, dueBy) {
-    return this.#db.prepare("SELECT * FROM posts WHERE igStatus = ? AND dueAt <= ? ORDER BY dueAt").all(status, dueBy).map((r) => this.#post(r));
+    return this.#db.prepare("SELECT * FROM posts WHERE igStatus = ? AND dueAt <= ? ORDER BY dueAt, pos").all(status, dueBy).map((r) => this.#post(r));
   }
   /** Reserva o post para publicação. Só um chamador consegue. */
   claim(id, from) {
@@ -13561,9 +13571,9 @@ var Store = class _Store {
     const col = status === "published" ? "igRef" : "igError";
     this.#db.prepare(`UPDATE posts SET igStatus = ?, ${col} = ? WHERE id = ?`).run(status, detail, id);
   }
-  markSent(id, channel, sent) {
+  markSent(grp, channel, sent) {
     const col = channel === "whatsapp" ? "waSent" : "fbSent";
-    this.#db.prepare(`UPDATE posts SET ${col} = ? WHERE id = ?`).run(sent ? 1 : 0, id);
+    this.#db.prepare(`UPDATE posts SET ${col} = ? WHERE grp = ?`).run(sent ? 1 : 0, grp);
   }
   /** Não apaga durante a publicação. */
   remove(id) {
@@ -13577,7 +13587,7 @@ var Store = class _Store {
   }
   /** false se a mesma foto já estava na galeria. */
   addPhoto(p) {
-    return this.#db.prepare("INSERT INTO photos (id, image, source, createdAt) VALUES (?, ?, ?, ?) ON CONFLICT(source) DO NOTHING").run(p.id, p.image, p.source, p.createdAt).changes === 1;
+    return this.#db.prepare("INSERT INTO photos (id, image, source, createdAt, theme) VALUES (?, ?, ?, ?, ?) ON CONFLICT(source) DO NOTHING").run(p.id, p.image, p.source, p.createdAt, p.theme ?? "").changes === 1;
   }
   photos() {
     return this.#db.prepare("SELECT * FROM photos ORDER BY createdAt DESC, id").all();
@@ -13585,13 +13595,21 @@ var Store = class _Store {
   removePhoto(id) {
     this.#db.prepare("DELETE FROM photos WHERE id = ?").run(id);
   }
-  /** A foto parada há mais tempo e ainda fora desse dia; empates são sorteados. */
-  pickPhoto(day) {
-    const r = this.#db.prepare(`SELECT * FROM photos WHERE id NOT IN (SELECT photoId FROM posts WHERE day = ?)
-      ORDER BY lastUsed, random() LIMIT 1`).get(day);
-    if (!r) return null;
-    this.#db.prepare("UPDATE photos SET lastUsed = max(lastUsed, ?) WHERE id = ?").run(day, r.id);
-    return r;
+  markUsed(id, day) {
+    this.#db.prepare("UPDATE photos SET lastUsed = max(lastUsed, ?) WHERE id = ?").run(day, id);
+  }
+  /** A foto saiu de um post que não foi publicado: volta a valer como antes. */
+  releasePhoto(id) {
+    this.#db.prepare("UPDATE photos SET lastUsed = coalesce((SELECT max(day) FROM posts WHERE photoId = photos.id), '') WHERE id = ?").run(id);
+  }
+  setTheme(id, theme) {
+    this.#db.prepare("UPDATE photos SET theme = ? WHERE id = ?").run(theme, id);
+  }
+  /** Usa o nome que já existe quando só mudam acentos ou maiúsculas. */
+  themeName(name) {
+    const plain = (s) => s.normalize("NFD").replace(new RegExp("\\p{M}", "gu"), "").toLowerCase().replace(/\s+/g, " ").trim();
+    const known = this.#db.prepare("SELECT DISTINCT theme FROM photos WHERE theme <> ''").all().map((r) => String(r.theme));
+    return known.find((t) => plain(t) === plain(name)) ?? name.replace(/\s+/g, " ").trim();
   }
   scheduledWith(photoId) {
     return this.#db.prepare("SELECT * FROM posts WHERE photoId = ? AND igStatus = 'scheduled'").all(photoId).map((r) => this.#post(r));
@@ -13675,7 +13693,8 @@ import { randomUUID } from "node:crypto";
 var LATE = 30 * 6e4;
 var REMIND = 30 * 6e4;
 var DAY = 864e5;
-var KEEP = 90 * DAY;
+var KEEP = 45 * DAY;
+var LOW_DAYS = 3;
 var Scheduler = class {
   #store;
   #publisher;
@@ -13704,41 +13723,81 @@ var Scheduler = class {
     if (!before || !this.#store.claim(id, ["scheduled", "failed", "uncertain", "late"])) return;
     await this.#send(this.#store.post(id), before === "failed" || before === "uncertain");
   }
-  /** Escolhe fotos da galeria para os horários vazios de hoje e de amanhã. */
+  /** Publica ou reenvia tudo o que falta de um horário. */
+  async publishGroup(grp) {
+    for (const p of this.#store.group(grp)) if (p.igStatus !== "published" && p.igStatus !== "publishing") await this.publishNow(p.id);
+  }
+  /** Preenche hoje e amanhã com fotos da galeria, cada horário com um tema só. */
   fill(now) {
-    for (const day of [localParts(now).day, localParts(now + DAY).day]) {
-      const taken = this.#taken(day);
-      for (const time of this.#store.slots()) {
-        if (toMs(day, time) <= now || taken.has(time) || this.#store.isSkipped(day, time)) continue;
-        const photo = this.#store.pickPhoto(day);
-        if (!photo) break;
-        this.#store.addPost({ id: randomUUID(), day, time, kind: "slot", image: photo.image, photoId: photo.id, createdAt: now });
-      }
+    for (const day of [localParts(now).day, localParts(now + DAY).day]) this.#fillDay(day, now);
+  }
+  #fillDay(day, now) {
+    const free = this.#free(day);
+    const plan = this.#store.slots().filter((time) => toMs(day, time) > now && !this.#store.isSkipped(day, time)).map((time) => ({ time, grp: slotGroup(day, time), posts: this.#store.group(slotGroup(day, time)) })).filter((s) => s.posts.every((p) => p.photoId)).map((s) => ({ time: s.time, grp: s.grp, places: new Set(s.posts.map((p) => p.pos)), theme: s.posts[0]?.theme }));
+    const chooseTheme = () => {
+      const themes = /* @__PURE__ */ new Map();
+      for (const p of free) themes.set(p.theme, [...themes.get(p.theme) ?? [], p]);
+      const options = [...themes].map(([theme, photos]) => {
+        const same2 = plan.filter((s) => s.theme === theme);
+        const promised = same2.reduce((n, s) => n + PER_SLOT - s.places.size, 0);
+        const left = photos.slice(promised, promised + PER_SLOT);
+        return { theme, count: left.length, last: left.at(-1)?.lastUsed ?? "", today: same2.length, r: Math.random() };
+      });
+      options.sort((a, b) => b.count - a.count || a.last.localeCompare(b.last) || a.today - b.today || a.r - b.r);
+      return options[0]?.theme;
+    };
+    for (let pos = 0; pos < PER_SLOT; pos++) for (const s of plan) {
+      if (s.places.has(pos)) continue;
+      s.theme ??= chooseTheme();
+      const i = free.findIndex((p) => p.theme === s.theme);
+      if (i < 0) continue;
+      const [photo] = free.splice(i, 1);
+      this.#store.addPost({ id: randomUUID(), grp: s.grp, pos, day, time: s.time, kind: "slot", image: photo.image, photoId: photo.id, theme: photo.theme, createdAt: now });
+      this.#store.markUsed(photo.id, day);
+      s.places.add(pos);
     }
   }
-  /** Muda os horários e refaz o que a galeria já tinha preenchido fora deles. */
+  /** Refaz os próximos horários, como quando chegam fotos novas. Não mexe no que foi montado à mão. */
+  replan(now) {
+    const old = this.#store.autoScheduled().filter((p) => p.dueAt > now);
+    for (const p of old) this.#store.remove(p.id);
+    for (const p of old) this.#store.releasePhoto(p.photoId);
+    this.fill(now);
+  }
   setSlots(slots, now) {
     this.#store.setSlots(slots);
-    const keep = new Set(slots);
-    for (const p of this.#store.autoScheduled()) if (p.dueAt > now && !keep.has(p.time)) this.#store.remove(p.id);
-    this.fill(now);
+    this.replan(now);
   }
   /** false quando não há outra foto disponível. */
   swap(id) {
     const post = this.#store.post(id);
     if (post?.igStatus !== "scheduled") return false;
-    const photo = this.#store.pickPhoto(post.day);
+    const photo = this.#free(post.day).find((p) => p.theme === post.theme);
     if (!photo || !this.#store.swapPhoto(id, photo)) return false;
+    this.#store.markUsed(photo.id, post.day);
+    this.#store.releasePhoto(post.photoId);
     this.#drop(post.image);
     return true;
   }
-  /** Exclui um post. O horário fica vazio, porque foi escolha da pessoa. */
-  discard(id) {
-    const post = this.#store.post(id);
-    if (!post || !this.#store.remove(id)) return false;
-    if (post.kind === "slot") this.#store.skip(post.day, post.time);
-    this.#drop(post.image);
+  /** Exclui o post inteiro. O horário fica vazio, porque foi escolha da pessoa. */
+  discard(grp) {
+    const posts = this.#store.group(grp);
+    if (!posts.length || posts.some((p) => p.igStatus === "publishing")) return false;
+    if (posts[0].kind === "slot") this.#store.skip(posts[0].day, posts[0].time);
+    for (const p of posts) this.#store.remove(p.id);
+    for (const p of posts) if (p.igStatus === "scheduled" || p.igStatus === "late") this.#store.releasePhoto(p.photoId);
+    for (const p of posts) this.#drop(p.image);
     return true;
+  }
+  setTheme(ids, theme, now) {
+    const name = this.#store.themeName(theme);
+    for (const id of ids) this.#store.setTheme(id, name);
+    this.replan(now);
+  }
+  /** Fotos ainda fora desse dia, das paradas há mais tempo para as mais recentes; empates são sorteados. */
+  #free(day) {
+    const used = new Set(this.#store.day(day).map((p) => p.photoId));
+    return this.#store.photos().filter((p) => !used.has(p.id)).map((p) => ({ p, r: Math.random() })).sort((a, b) => a.p.lastUsed.localeCompare(b.p.lastUsed) || a.r - b.r).map((x) => x.p);
   }
   /** Tira a foto da galeria e dos posts ainda não publicados. */
   removePhoto(id) {
@@ -13755,21 +13814,24 @@ var Scheduler = class {
     return new Set(this.#store.day(day).filter((p) => p.kind === "slot").map((p) => p.time));
   }
   async #run(now) {
+    const changed = /* @__PURE__ */ new Set();
     for (const p of this.#store.withStatus("publishing", Number.MAX_SAFE_INTEGER)) {
       if (this.#active.has(p.id)) continue;
       const ref = await this.#publisher.find(p).catch(() => null);
       if (ref) this.#store.setIg(p.id, "published", ref);
       else this.#store.setIg(p.id, "uncertain", "O sistema foi interrompido durante a publica\xE7\xE3o.");
-      await this.#announce(p.id);
+      changed.add(p.grp);
     }
     for (const p of this.#store.withStatus("scheduled", now)) {
       if (now - p.dueAt > LATE) this.#store.setIg(p.id, "late");
       else if (this.#store.claim(p.id, ["scheduled"])) await this.#send(p, false);
       else continue;
-      await this.#announce(p.id);
+      changed.add(p.grp);
     }
+    for (const grp of changed) await this.#announce(grp);
     this.fill(now);
     await this.#remind(now);
+    await this.#warnLow();
     for (const file of this.#store.purge(now - KEEP)) this.#drop(file);
   }
   async #send(post, checkFirst) {
@@ -13796,18 +13858,17 @@ var Scheduler = class {
       return ref ? { status: "published", detail: ref } : { status: "uncertain", detail: message(e) };
     }
   }
-  async #announce(id) {
-    const p = this.#store.post(id);
-    if (!p) return;
+  async #announce(grp) {
+    const posts = this.#store.group(grp);
+    if (!posts.length) return;
+    const worst = ["failed", "uncertain", "late", "published"].find((s) => posts.some((p) => p.igStatus === s)) ?? "published";
     const [title, body] = {
-      published: ["faltam WhatsApp e Facebook", "O Instagram j\xE1 foi. Toque para enviar os outros."],
+      published: ["faltam WhatsApp e Facebook", "O Instagram j\xE1 foi. Toque para enviar as fotos aos outros."],
       failed: ["o Instagram falhou", "Toque para reenviar. WhatsApp e Facebook tamb\xE9m faltam."],
-      uncertain: ["confira o Instagram", "N\xE3o deu para confirmar se o story saiu. Toque para ver."],
-      late: ["passou do hor\xE1rio", "Ainda quer publicar? Toque para decidir."],
-      scheduled: ["programado", ""],
-      publishing: ["publicando", ""]
-    }[p.igStatus];
-    await this.#safeNotify({ title: `Post das ${p.time}: ${title}`, body, postId: id });
+      uncertain: ["confira o Instagram", "N\xE3o deu para confirmar se todos os stories sa\xEDram. Toque para ver."],
+      late: ["passou do hor\xE1rio", "Ainda quer publicar? Toque para decidir."]
+    }[worst];
+    await this.#safeNotify({ title: `Post das ${posts[0].time}: ${title}`, body, group: grp });
   }
   async #remind(now) {
     for (const day of /* @__PURE__ */ new Set([localParts(now).day, localParts(now + REMIND).day])) {
@@ -13818,6 +13879,13 @@ var Scheduler = class {
         await this.#safeNotify({ title: `Falta o post das ${time}`, body: "Faltam fotos na galeria. Toque para resolver." });
       }
     }
+  }
+  async #warnLow() {
+    const fresh = this.#store.photos().filter((p) => !p.lastUsed).length;
+    const low = fresh <= this.#store.slots().length * PER_SLOT * LOW_DAYS;
+    const armed = this.#store.setting("lowArmed") === "1";
+    if (low === armed) this.#store.setSetting("lowArmed", low ? "0" : "1");
+    if (low && armed) await this.#safeNotify({ title: "As fotos novas est\xE3o acabando", body: "Hora de abastecer a galeria. Sem fotos novas, as antigas voltam a sair.", group: "fotos" });
   }
   async #safeNotify(n) {
     try {
@@ -15136,78 +15204,94 @@ function createCore(o) {
     return image;
   }
   async function createPost(b) {
-    const id = b.id;
+    const { id, group } = b;
     if (typeof id !== "string" || !UUID.test(id)) throw new HttpError(400, "Post inv\xE1lido. Recarregue a p\xE1gina.");
     const kind = b.kind === "now" ? "now" : "slot";
     const now = o.now();
-    let day, time;
-    if (kind === "now") ({ day, time } = localParts(now));
-    else {
+    let day, time, grp;
+    if (kind === "now") {
+      if (typeof group !== "string" || !UUID.test(group)) throw new HttpError(400, "Post inv\xE1lido. Recarregue a p\xE1gina.");
+      const first = store.group(group)[0];
+      ({ day, time } = first ?? localParts(now));
+      grp = group;
+    } else {
       if (!isDay(b.day) || !isTime(b.time)) throw new HttpError(400, "Dia ou hor\xE1rio inv\xE1lido.");
       ({ day, time } = b);
+      grp = slotGroup(day, time);
     }
     if (!store.post(id)) {
       if (kind === "slot" && toMs(day, time) <= now) throw new HttpError(400, "Esse hor\xE1rio j\xE1 passou. Escolha outro ou publique agora.");
+      const free = () => {
+        const used = new Set(store.group(grp).map((p) => p.pos));
+        const pos = Array.from({ length: PER_SLOT }, (_, i) => i).find((i) => !used.has(i));
+        if (pos === void 0) throw new HttpError(409, `Esse hor\xE1rio j\xE1 tem ${PER_SLOT} fotos.`);
+        return pos;
+      };
+      free();
       const image = await saveArt(b.image);
       try {
-        store.addPost({ id, day, time, kind, image, createdAt: now });
+        if (!store.post(id)) store.addPost({ id, grp, pos: free(), day, time, kind, image, createdAt: now });
+        else await o.files.del(image);
       } catch (e) {
         await o.files.del(image);
-        if (!store.post(id)) {
-          if (String(e).includes("UNIQUE")) throw new HttpError(409, "J\xE1 existe um post nesse hor\xE1rio.");
-          throw e;
-        }
+        throw e;
       }
     }
-    if (kind === "now" && store.post(id).igStatus === "scheduled") await scheduler.publishNow(id);
-    return { post: store.post(id) };
+    return { group: grp };
   }
   async function route(r, path, body) {
-    const m = /^\/posts\/([0-9a-f-]{36})(?:\/(publish|sent|swap))?$/.exec(path);
+    const sw = /^\/posts\/([0-9a-f-]{36})\/swap$/.exec(path);
+    if (sw && r.method === "POST") {
+      const post = store.post(sw[1]);
+      if (!post) throw new HttpError(404, "Essa foto n\xE3o est\xE1 mais no post.");
+      if (!scheduler.swap(post.id)) throw new HttpError(409, "N\xE3o h\xE1 outra foto livre desse tema para esse dia.");
+      return { posts: store.group(post.grp) };
+    }
+    const m = /^\/groups\/([\w-]{1,40})(?:\/(publish|sent))?$/.exec(path);
     if (m) {
-      const post = store.post(m[1]);
-      if (!post) throw new HttpError(404, "Esse post n\xE3o existe mais.");
+      const posts = store.group(m[1]);
+      if (!posts.length) throw new HttpError(404, "Esse post n\xE3o existe mais.");
       const action = `${r.method} ${m[2] ?? ""}`;
       if (action === "DELETE ") {
-        if (!scheduler.discard(post.id)) throw new HttpError(409, "O post est\xE1 sendo publicado agora.");
+        if (!scheduler.discard(m[1])) throw new HttpError(409, "O post est\xE1 sendo publicado agora.");
         return { ok: true };
       }
-      if (action === "POST publish") await scheduler.publishNow(post.id);
-      else if (action === "POST swap") {
-        if (!scheduler.swap(post.id)) throw new HttpError(409, "N\xE3o h\xE1 outra foto livre para esse dia. Adicione mais fotos.");
-      } else if (action === "POST sent") {
+      if (action === "POST publish") await scheduler.publishGroup(m[1]);
+      else if (action === "POST sent") {
         if (body.channel !== "whatsapp" && body.channel !== "facebook") throw new HttpError(400, "Rede inv\xE1lida.");
-        store.markSent(post.id, body.channel, body.sent === true);
+        store.markSent(m[1], body.channel, body.sent === true);
       } else if (action !== "GET ") throw new HttpError(404, "N\xE3o encontrado.");
-      return { post: store.post(post.id) };
-    }
-    const ph = /^\/photos\/([0-9a-f-]{36})$/.exec(path);
-    if (ph && r.method === "DELETE") {
-      scheduler.removePhoto(ph[1]);
-      scheduler.fill(o.now());
-      return { ok: true };
+      return { posts: store.group(m[1]) };
     }
     switch (`${r.method} ${path}`) {
       case "GET /photos":
-        return { photos: store.photos(), perDay: store.slots().length };
+        return { photos: store.photos(), perDay: store.slots().length * PER_SLOT };
       case "POST /photos": {
         if (typeof body.source !== "string" || !/^[0-9a-f]{64}$/.test(body.source)) throw new HttpError(400, "Foto inv\xE1lida. Recarregue a p\xE1gina.");
         const all = store.photos();
         if (all.some((p) => p.source === body.source)) return { added: false };
         if (all.length >= MAX_PHOTOS) throw new HttpError(400, `A galeria est\xE1 cheia (${MAX_PHOTOS} fotos). Exclua algumas.`);
         const image = await saveArt(body.image);
-        const added = store.addPhoto({ id: randomUUID2(), image, source: body.source, createdAt: o.now() });
+        const added = store.addPhoto({ id: randomUUID2(), image, source: body.source, createdAt: o.now(), theme: store.themeName(themeOf(body.theme)) });
         if (!added) await o.files.del(image);
         return { added };
       }
-      case "POST /fill":
+      case "POST /photos/edit": {
+        const ids = body.ids;
+        if (!Array.isArray(ids) || !ids.length || ids.length > MAX_PHOTOS || !ids.every((i) => typeof i === "string" && UUID.test(i))) throw new HttpError(400, "Escolha pelo menos uma foto.");
+        if (body.remove === true) for (const id of ids) scheduler.removePhoto(id);
+        else scheduler.setTheme(ids, themeOf(body.theme), o.now());
         scheduler.fill(o.now());
+        return { ok: true };
+      }
+      case "POST /fill":
+        scheduler.replan(o.now());
         return { ok: true };
       case "GET /day": {
         const now = localParts(o.now());
         const day = r.query.get("day") ?? now.day;
         if (!isDay(day)) throw new HttpError(400, "Dia inv\xE1lido.");
-        return { day, now, slots: store.slots(), posts: store.day(day), simulate: o.simulator.mode };
+        return { day, now, slots: store.slots(), posts: store.day(day), perSlot: PER_SLOT, simulate: o.simulator.mode };
       }
       case "POST /posts":
         return createPost(body);
@@ -15250,7 +15334,7 @@ function createCore(o) {
         if (!authed(r)) throw new HttpError(401, "Entre com a senha.");
         const data = await o.files.get(image);
         if (!data) throw new HttpError(404, "N\xE3o encontrado.");
-        return { status: 200, body: data, headers: { "content-type": "image/jpeg", "cache-control": "private, max-age=86400", "x-content-type-options": "nosniff" } };
+        return { status: 200, body: data, headers: { "content-type": "image/jpeg", "cache-control": "private, max-age=604800, immutable", "x-content-type-options": "nosniff" } };
       }
       if (!r.path.startsWith("/api/")) throw new HttpError(404, "N\xE3o encontrado.");
       const path = r.path.slice(4);
@@ -15270,6 +15354,11 @@ function createCore(o) {
       return errorReply(e);
     }
   };
+}
+function themeOf(v) {
+  if (v === void 0 || v === "") return "";
+  if (typeof v !== "string" || v.trim().length > 30) throw new HttpError(400, "O nome do tema pode ter at\xE9 30 letras.");
+  return v;
 }
 function allowedPush(endpoint) {
   try {
@@ -15293,6 +15382,7 @@ function parse(r) {
 
 // src/remote.ts
 import { randomUUID as randomUUID3 } from "node:crypto";
+import { gunzipSync, gzipSync } from "node:zlib";
 var STATE = "posts:state";
 var LOCK2 = "posts:lock";
 var LOCK_MS = 75e3;
@@ -15325,7 +15415,7 @@ var RemoteState = class {
   }
   async load() {
     const raw = await this.#redis(["GET", STATE]);
-    return typeof raw === "string" ? open(this.#key, STATE, Buffer.from(raw, "base64")).toString() : null;
+    return typeof raw === "string" ? gunzipSync(open(this.#key, STATE, Buffer.from(raw, "base64"))).toString() : null;
   }
   async edit(work) {
     const id = randomUUID3();
@@ -15338,7 +15428,7 @@ var RemoteState = class {
       let last = await this.load();
       return await work(last, async (dump) => {
         if (dump === last) return;
-        const box = seal(this.#key, STATE, Buffer.from(dump)).toString("base64");
+        const box = seal(this.#key, STATE, gzipSync(dump)).toString("base64");
         if (await this.#redis(["EVAL", SAVE, 2, LOCK2, STATE, id, box]) !== 1) throw new Error("A vez de gravar expirou.");
         last = dump;
       });

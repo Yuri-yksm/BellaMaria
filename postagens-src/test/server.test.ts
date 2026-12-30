@@ -62,13 +62,15 @@ test('exige senha', async () => {
 test('programa, mostra no dia e recusa horário ocupado', async () => {
   const r = await call('POST', '/api/posts', draft());
   assert.equal(r.status, 200);
-  const { post } = await r.json() as any;
+  const { group } = await r.json() as any;
+  const { posts: [post] } = await (await call('GET', `/api/groups/${group}`)).json() as any;
   assert.equal(post.igStatus, 'scheduled');
   const day = await (await call('GET', '/api/day?day=2026-12-30')).json() as any;
   assert.deepEqual(day.slots, ['08:00', '12:00', '15:30', '18:00', '21:00']);
   assert.equal(day.posts.length, 1);
+  for (let i = 0; i < 4; i++) assert.equal((await call('POST', '/api/posts', draft())).status, 200);
   assert.equal((await call('POST', '/api/posts', draft())).status, 409);
-  assert.equal(readdirSync(media).length, 1);
+  assert.equal(readdirSync(media).length, 5);
   assert.equal((await call('GET', `/media/${post.image}`, undefined, false)).status, 401);
   const img = await call('GET', `/media/${post.image}`);
   assert.equal(img.status, 200);
@@ -88,24 +90,24 @@ test('recusa imagem inválida, horário passado e dados errados', async () => {
   assert.equal((await call('POST', '/api/posts', null)).status, 400);
 });
 
-test('publicar agora com toque duplo gera um só story', async () => {
-  const d = draft({ kind: 'now' });
-  const [a, b] = await Promise.all([call('POST', '/api/posts', d), call('POST', '/api/posts', d)]);
-  assert.equal(a.status, 200); assert.equal(b.status, 200);
-  assert.equal(pub.count, 1);
-  const got = await (await call('GET', `/api/posts/${d.id}`)).json() as any;
-  assert.equal(got.post.igStatus, 'published');
-  assert.equal(got.post.time, '10:00');
-  await call('POST', `/api/posts/${d.id}/sent`, { channel: 'facebook', sent: true });
-  const sent = await (await call('GET', `/api/posts/${d.id}`)).json() as any;
-  assert.equal(sent.post.fbSent, true); assert.equal(sent.post.waSent, false);
+test('publicar agora: envio repetido gera um só story por foto', async () => {
+  const group = randomUUID(), d = draft({ kind: 'now', group }), e = draft({ kind: 'now', group });
+  for (const r of await Promise.all([d, d, e].map(x => call('POST', '/api/posts', x)))) assert.equal(r.status, 200);
+  await Promise.all([1, 2].map(() => call('POST', `/api/groups/${group}/publish`, {})));
+  assert.equal(pub.count, 2);
+  await call('POST', `/api/groups/${group}/sent`, { channel: 'facebook', sent: true });
+  const { posts } = await (await call('GET', `/api/groups/${group}`)).json() as any;
+  assert.equal(posts.length, 2);
+  for (const p of posts) assert.deepEqual([p.igStatus, p.time, p.fbSent, p.waSent], ['published', '10:00', true, false]);
+  assert.equal((await call('POST', '/api/posts', draft({ kind: 'now' }))).status, 400);
 });
 
-test('excluir remove também a imagem e libera o horário', async () => {
-  const d = draft({ time: '21:00' });
-  const { post } = await (await call('POST', '/api/posts', d)).json() as any;
-  assert.equal((await call('DELETE', `/api/posts/${d.id}`)).status, 200);
-  assert.ok(!readdirSync(media).includes(post.image));
+test('excluir remove também as imagens e libera o horário', async () => {
+  const before = readdirSync(media).length;
+  const { group } = await (await call('POST', '/api/posts', draft({ time: '21:00' }))).json() as any;
+  assert.equal((await call('DELETE', `/api/groups/${group}`)).status, 200);
+  assert.equal(readdirSync(media).length, before);
+  assert.equal((await call('GET', `/api/groups/${group}`)).status, 404);
   assert.equal((await call('POST', '/api/posts', draft({ time: '21:00' }))).status, 200);
 });
 
@@ -127,11 +129,17 @@ test('galeria: adiciona, ignora repetida, preenche o dia e exclui', async () => 
   await call('POST', '/api/fill', {});
   const day = await (await call('GET', '/api/day?day=2026-12-30')).json() as any;
   const auto = day.posts.filter((p: any) => p.photoId);
-  assert.equal(new Set(auto.map((p: any) => p.photoId)).size, 2);
+  assert.equal(auto.length, 3);
+  assert.equal(new Set(auto.map((p: any) => p.photoId)).size, 3);
+  assert.equal((await add('e')).status, 200);
   assert.equal((await call('POST', `/api/posts/${auto[0].id}/swap`, {})).status, 200);
   const { photos } = await (await call('GET', '/api/photos')).json() as any;
-  assert.equal((await call('DELETE', `/api/photos/${photos[0].id}`)).status, 200);
-  assert.equal(store.photos().length, 2);
+  assert.equal((await call('POST', '/api/photos/edit', { ids: [photos[0].id], remove: true })).status, 200);
+  assert.equal(store.photos().length, 3);
+  assert.equal((await call('POST', '/api/photos/edit', { ids: [photos[1].id], theme: ' Luvas ' })).status, 200);
+  assert.equal(store.photos().find(p => p.id === photos[1].id)!.theme, 'Luvas');
+  assert.equal((await call('POST', '/api/photos/edit', { ids: ['x'], theme: 'a' })).status, 400);
+  assert.equal((await call('POST', '/api/photos/edit', { ids: [photos[1].id], theme: 'a'.repeat(31) })).status, 400);
   assert.equal((await call('GET', '/api/photos', undefined, false)).status, 401);
 });
 

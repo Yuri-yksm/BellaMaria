@@ -1,14 +1,16 @@
 import { randomUUID } from 'node:crypto';
-import type { IgStatus, Post, Store } from './store.ts';
+import { PER_SLOT, slotGroup, type IgStatus, type Photo, type Post, type Store } from './store.ts';
 import { UncertainError, type Publisher } from './publisher.ts';
 import { localParts, toMs } from './time.ts';
 
-export type Notice = { title: string; body: string; postId?: string };
+export type Notice = { title: string; body: string; group?: string };
 
 const LATE = 30 * 60_000;
 const REMIND = 30 * 60_000;
 const DAY = 86_400_000;
-const KEEP = 90 * DAY;
+const KEEP = 45 * DAY;
+/** Avisa quando as fotos ainda não usadas cobrem só estes dias. */
+const LOW_DAYS = 3;
 
 export class Scheduler {
   #store: Store;
@@ -40,44 +42,99 @@ export class Scheduler {
     await this.#send(this.#store.post(id)!, before === 'failed' || before === 'uncertain');
   }
 
-  /** Escolhe fotos da galeria para os horários vazios de hoje e de amanhã. */
+  /** Publica ou reenvia tudo o que falta de um horário. */
+  async publishGroup(grp: string): Promise<void> {
+    for (const p of this.#store.group(grp)) if (p.igStatus !== 'published' && p.igStatus !== 'publishing') await this.publishNow(p.id);
+  }
+
+  /** Preenche hoje e amanhã com fotos da galeria, cada horário com um tema só. */
   fill(now: number) {
-    for (const day of [localParts(now).day, localParts(now + DAY).day]) {
-      const taken = this.#taken(day);
-      for (const time of this.#store.slots()) {
-        if (toMs(day, time) <= now || taken.has(time) || this.#store.isSkipped(day, time)) continue;
-        const photo = this.#store.pickPhoto(day);
-        if (!photo) break;
-        this.#store.addPost({ id: randomUUID(), day, time, kind: 'slot', image: photo.image, photoId: photo.id, createdAt: now });
-      }
+    for (const day of [localParts(now).day, localParts(now + DAY).day]) this.#fillDay(day, now);
+  }
+
+  #fillDay(day: string, now: number) {
+    const free = this.#free(day);
+    const plan = this.#store.slots()
+      .filter(time => toMs(day, time) > now && !this.#store.isSkipped(day, time))
+      .map(time => ({ time, grp: slotGroup(day, time), posts: this.#store.group(slotGroup(day, time)) }))
+      // Horário montado à mão fica como a pessoa deixou.
+      .filter(s => s.posts.every(p => p.photoId))
+      .map(s => ({ time: s.time, grp: s.grp, places: new Set(s.posts.map(p => p.pos)), theme: s.posts[0]?.theme as string | undefined }));
+
+    const chooseTheme = (): string | undefined => {
+      const themes = new Map<string, Photo[]>();
+      for (const p of free) themes.set(p.theme, [...(themes.get(p.theme) ?? []), p]);
+      const options = [...themes].map(([theme, photos]) => {
+        const same = plan.filter(s => s.theme === theme);
+        const promised = same.reduce((n, s) => n + PER_SLOT - s.places.size, 0);
+        const left = photos.slice(promised, promised + PER_SLOT);
+        return { theme, count: left.length, last: left.at(-1)?.lastUsed ?? '', today: same.length, r: Math.random() };
+      });
+      // Primeiro quem completa as 5; depois o tema parado há mais tempo; depois o que menos saiu no dia.
+      options.sort((a, b) => b.count - a.count || a.last.localeCompare(b.last) || a.today - b.today || a.r - b.r);
+      return options[0]?.theme;
+    };
+
+    // Uma foto por horário a cada volta: com poucas fotos, mais horários recebem alguma.
+    for (let pos = 0; pos < PER_SLOT; pos++) for (const s of plan) {
+      if (s.places.has(pos)) continue;
+      s.theme ??= chooseTheme();
+      const i = free.findIndex(p => p.theme === s.theme);
+      if (i < 0) continue;
+      const [photo] = free.splice(i, 1);
+      this.#store.addPost({ id: randomUUID(), grp: s.grp, pos, day, time: s.time, kind: 'slot', image: photo.image, photoId: photo.id, theme: photo.theme, createdAt: now });
+      this.#store.markUsed(photo.id, day);
+      s.places.add(pos);
     }
   }
 
-  /** Muda os horários e refaz o que a galeria já tinha preenchido fora deles. */
+  /** Refaz os próximos horários, como quando chegam fotos novas. Não mexe no que foi montado à mão. */
+  replan(now: number) {
+    const old = this.#store.autoScheduled().filter(p => p.dueAt > now);
+    for (const p of old) this.#store.remove(p.id);
+    for (const p of old) this.#store.releasePhoto(p.photoId);
+    this.fill(now);
+  }
+
   setSlots(slots: string[], now: number) {
     this.#store.setSlots(slots);
-    const keep = new Set(slots);
-    for (const p of this.#store.autoScheduled()) if (p.dueAt > now && !keep.has(p.time)) this.#store.remove(p.id);
-    this.fill(now);
+    this.replan(now);
   }
 
   /** false quando não há outra foto disponível. */
   swap(id: string): boolean {
     const post = this.#store.post(id);
     if (post?.igStatus !== 'scheduled') return false;
-    const photo = this.#store.pickPhoto(post.day);
+    const photo = this.#free(post.day).find(p => p.theme === post.theme);
     if (!photo || !this.#store.swapPhoto(id, photo)) return false;
+    this.#store.markUsed(photo.id, post.day);
+    this.#store.releasePhoto(post.photoId);
     this.#drop(post.image);
     return true;
   }
 
-  /** Exclui um post. O horário fica vazio, porque foi escolha da pessoa. */
-  discard(id: string): boolean {
-    const post = this.#store.post(id);
-    if (!post || !this.#store.remove(id)) return false;
-    if (post.kind === 'slot') this.#store.skip(post.day, post.time);
-    this.#drop(post.image);
+  /** Exclui o post inteiro. O horário fica vazio, porque foi escolha da pessoa. */
+  discard(grp: string): boolean {
+    const posts = this.#store.group(grp);
+    if (!posts.length || posts.some(p => p.igStatus === 'publishing')) return false;
+    if (posts[0].kind === 'slot') this.#store.skip(posts[0].day, posts[0].time);
+    for (const p of posts) this.#store.remove(p.id);
+    for (const p of posts) if (p.igStatus === 'scheduled' || p.igStatus === 'late') this.#store.releasePhoto(p.photoId);
+    for (const p of posts) this.#drop(p.image);
     return true;
+  }
+
+  setTheme(ids: string[], theme: string, now: number) {
+    const name = this.#store.themeName(theme);
+    for (const id of ids) this.#store.setTheme(id, name);
+    this.replan(now);
+  }
+
+  /** Fotos ainda fora desse dia, das paradas há mais tempo para as mais recentes; empates são sorteados. */
+  #free(day: string): Photo[] {
+    const used = new Set(this.#store.day(day).map(p => p.photoId));
+    return this.#store.photos().filter(p => !used.has(p.id)).map(p => ({ p, r: Math.random() }))
+      .sort((a, b) => a.p.lastUsed.localeCompare(b.p.lastUsed) || a.r - b.r).map(x => x.p);
   }
 
   /** Tira a foto da galeria e dos posts ainda não publicados. */
@@ -93,22 +150,26 @@ export class Scheduler {
   #taken(day: string) { return new Set(this.#store.day(day).filter(p => p.kind === 'slot').map(p => p.time)); }
 
   async #run(now: number) {
+    const changed = new Set<string>();
     // Ficou "publicando" sem ninguém cuidando: o sistema caiu no meio.
     for (const p of this.#store.withStatus('publishing', Number.MAX_SAFE_INTEGER)) {
       if (this.#active.has(p.id)) continue;
       const ref = await this.#publisher.find(p).catch(() => null);
       if (ref) this.#store.setIg(p.id, 'published', ref);
       else this.#store.setIg(p.id, 'uncertain', 'O sistema foi interrompido durante a publicação.');
-      await this.#announce(p.id);
+      changed.add(p.grp);
     }
     for (const p of this.#store.withStatus('scheduled', now)) {
       if (now - p.dueAt > LATE) this.#store.setIg(p.id, 'late');
       else if (this.#store.claim(p.id, ['scheduled'])) await this.#send(p, false);
       else continue;
-      await this.#announce(p.id);
+      changed.add(p.grp);
     }
+    // Um aviso por horário, e não um por foto.
+    for (const grp of changed) await this.#announce(grp);
     this.fill(now);
     await this.#remind(now);
+    await this.#warnLow();
     for (const file of this.#store.purge(now - KEEP)) this.#drop(file);
   }
 
@@ -139,18 +200,17 @@ export class Scheduler {
     }
   }
 
-  async #announce(id: string) {
-    const p = this.#store.post(id);
-    if (!p) return;
+  async #announce(grp: string) {
+    const posts = this.#store.group(grp);
+    if (!posts.length) return;
+    const worst = (['failed', 'uncertain', 'late', 'published'] as const).find(s => posts.some(p => p.igStatus === s)) ?? 'published';
     const [title, body] = {
-      published: ['faltam WhatsApp e Facebook', 'O Instagram já foi. Toque para enviar os outros.'],
+      published: ['faltam WhatsApp e Facebook', 'O Instagram já foi. Toque para enviar as fotos aos outros.'],
       failed: ['o Instagram falhou', 'Toque para reenviar. WhatsApp e Facebook também faltam.'],
-      uncertain: ['confira o Instagram', 'Não deu para confirmar se o story saiu. Toque para ver.'],
+      uncertain: ['confira o Instagram', 'Não deu para confirmar se todos os stories saíram. Toque para ver.'],
       late: ['passou do horário', 'Ainda quer publicar? Toque para decidir.'],
-      scheduled: ['programado', ''],
-      publishing: ['publicando', ''],
-    }[p.igStatus];
-    await this.#safeNotify({ title: `Post das ${p.time}: ${title}`, body, postId: id });
+    }[worst];
+    await this.#safeNotify({ title: `Post das ${posts[0].time}: ${title}`, body, group: grp });
   }
 
   async #remind(now: number) {
@@ -163,6 +223,14 @@ export class Scheduler {
         await this.#safeNotify({ title: `Falta o post das ${time}`, body: 'Faltam fotos na galeria. Toque para resolver.' });
       }
     }
+  }
+
+  async #warnLow() {
+    const fresh = this.#store.photos().filter(p => !p.lastUsed).length;
+    const low = fresh <= this.#store.slots().length * PER_SLOT * LOW_DAYS;
+    const armed = this.#store.setting('lowArmed') === '1';
+    if (low === armed) this.#store.setSetting('lowArmed', low ? '0' : '1');
+    if (low && armed) await this.#safeNotify({ title: 'As fotos novas estão acabando', body: 'Hora de abastecer a galeria. Sem fotos novas, as antigas voltam a sair.', group: 'fotos' });
   }
 
   async #safeNotify(n: Notice) {

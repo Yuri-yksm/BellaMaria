@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { open, seal } from './secure.ts';
 
 /** Prefixo próprio: nada aqui toca nas chaves "bm:" da raspadinha. */
@@ -23,7 +24,7 @@ export function upstash(url: string, token: string): Redis {
   };
 }
 
-/** Guarda tudo em um único registro cifrado. Quem altera pega a vez antes. */
+/** Guarda tudo em um único registro compactado (a cota grátis conta o tráfego) e cifrado. Quem altera pega a vez antes. */
 export class RemoteState {
   #redis: Redis;
   #key: Buffer;
@@ -32,7 +33,7 @@ export class RemoteState {
 
   async load(): Promise<string | null> {
     const raw = await this.#redis(['GET', STATE]);
-    return typeof raw === 'string' ? open(this.#key, STATE, Buffer.from(raw, 'base64')).toString() : null;
+    return typeof raw === 'string' ? gunzipSync(open(this.#key, STATE, Buffer.from(raw, 'base64'))).toString() : null;
   }
 
   async edit<T>(work: (dump: string | null, save: (dump: string) => Promise<void>) => Promise<T>): Promise<T> {
@@ -46,7 +47,7 @@ export class RemoteState {
       let last = await this.load();
       return await work(last, async dump => {
         if (dump === last) return;
-        const box = seal(this.#key, STATE, Buffer.from(dump)).toString('base64');
+        const box = seal(this.#key, STATE, gzipSync(dump)).toString('base64');
         if (await this.#redis(['EVAL', SAVE, 2, LOCK, STATE, id, box]) !== 1) throw new Error('A vez de gravar expirou.');
         last = dump;
       });

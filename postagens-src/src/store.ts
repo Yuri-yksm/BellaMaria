@@ -2,15 +2,20 @@ import { DatabaseSync } from 'node:sqlite';
 import { toMs } from './time.ts';
 
 export type IgStatus = 'scheduled' | 'publishing' | 'published' | 'failed' | 'uncertain' | 'late';
+/** Cada linha é um story. Os stories do mesmo horário têm o mesmo `grp`. */
 export type NewPost = {
-  id: string; day: string; time: string; kind: 'slot' | 'now'; image: string;
-  createdAt: number; photoId?: string;
+  id: string; grp: string; pos: number; day: string; time: string; kind: 'slot' | 'now'; image: string;
+  createdAt: number; photoId?: string; theme?: string;
 };
-export type Photo = { id: string; image: string; source: string; createdAt: number; lastUsed: string };
+export type Photo = { id: string; image: string; source: string; createdAt: number; lastUsed: string; theme: string };
 export type Post = NewPost & {
-  photoId: string; dueAt: number; igStatus: IgStatus; igError: string; igRef: string; waSent: boolean; fbSent: boolean;
+  photoId: string; theme: string; dueAt: number; igStatus: IgStatus; igError: string; igRef: string; waSent: boolean; fbSent: boolean;
 };
 export type Channel = 'whatsapp' | 'facebook';
+
+/** Fotos em cada horário. */
+export const PER_SLOT = 5;
+export const slotGroup = (day: string, time: string) => `h-${day}-${time.replace(':', '')}`;
 
 const TABLES = ['posts', 'photos', 'skipped', 'reminders', 'subscriptions', 'sessions', 'tries', 'settings'];
 const DEFAULT_SLOTS = ['08:00', '12:00', '15:30', '18:00', '21:00'];
@@ -27,7 +32,6 @@ export class Store {
         dueAt INTEGER NOT NULL, image TEXT NOT NULL, createdAt INTEGER NOT NULL, igStatus TEXT NOT NULL DEFAULT 'scheduled',
         igError TEXT NOT NULL DEFAULT '', igRef TEXT NOT NULL DEFAULT '',
         waSent INTEGER NOT NULL DEFAULT 0, fbSent INTEGER NOT NULL DEFAULT 0);
-      CREATE UNIQUE INDEX IF NOT EXISTS one_per_slot ON posts(day, time) WHERE kind = 'slot';
       CREATE INDEX IF NOT EXISTS by_due ON posts(igStatus, dueAt);
       CREATE TABLE IF NOT EXISTS photos (id TEXT PRIMARY KEY, image TEXT NOT NULL, source TEXT NOT NULL UNIQUE,
         createdAt INTEGER NOT NULL, lastUsed TEXT NOT NULL DEFAULT '');
@@ -39,6 +43,12 @@ export class Store {
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);`);
     if (!this.#db.prepare("SELECT 1 FROM pragma_table_info('posts') WHERE name = 'photoId'").get())
       this.#db.exec("ALTER TABLE posts ADD COLUMN photoId TEXT NOT NULL DEFAULT ''");
+    if (!this.#db.prepare("SELECT 1 FROM pragma_table_info('posts') WHERE name = 'grp'").get())
+      this.#db.exec("ALTER TABLE posts ADD COLUMN grp TEXT NOT NULL DEFAULT ''; ALTER TABLE posts ADD COLUMN pos INTEGER NOT NULL DEFAULT 0; UPDATE posts SET grp = id;");
+    for (const t of ['posts', 'photos'])
+      if (!this.#db.prepare(`SELECT 1 FROM pragma_table_info('${t}') WHERE name = 'theme'`).get())
+        this.#db.exec(`ALTER TABLE ${t} ADD COLUMN theme TEXT NOT NULL DEFAULT ''`);
+    this.#db.exec('DROP INDEX IF EXISTS one_per_slot; CREATE UNIQUE INDEX IF NOT EXISTS one_per_place ON posts(grp, pos);');
   }
 
   /** Todo o conteúdo, para guardar fora do programa. */
@@ -69,9 +79,9 @@ export class Store {
   setSlots(slots: string[]) { this.setSetting('slots', JSON.stringify([...new Set(slots)].sort())); }
 
   addPost(p: NewPost) {
-    this.#db.prepare(`INSERT INTO posts (id, day, time, kind, dueAt, image, createdAt, photoId)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(p.id, p.day, p.time, p.kind, toMs(p.day, p.time), p.image, p.createdAt, p.photoId ?? '');
+    this.#db.prepare(`INSERT INTO posts (id, day, time, kind, dueAt, image, createdAt, photoId, grp, pos, theme)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(p.id, p.day, p.time, p.kind, toMs(p.day, p.time), p.image, p.createdAt, p.photoId ?? '', p.grp, p.pos, p.theme ?? '');
   }
   #post(r: Record<string, unknown>): Post {
     return { ...r, waSent: !!r.waSent, fbSent: !!r.fbSent } as Post;
@@ -81,13 +91,16 @@ export class Store {
     return r ? this.#post(r) : null;
   }
   day(day: string): Post[] {
-    return this.#db.prepare('SELECT * FROM posts WHERE day = ? ORDER BY time, createdAt').all(day).map(r => this.#post(r));
+    return this.#db.prepare('SELECT * FROM posts WHERE day = ? ORDER BY time, grp, pos').all(day).map(r => this.#post(r));
+  }
+  group(grp: string): Post[] {
+    return this.#db.prepare('SELECT * FROM posts WHERE grp = ? ORDER BY pos').all(grp).map(r => this.#post(r));
   }
   history(): Post[] {
-    return this.#db.prepare("SELECT * FROM posts WHERE igStatus <> 'scheduled' ORDER BY dueAt DESC, createdAt DESC").all().map(r => this.#post(r));
+    return this.#db.prepare("SELECT * FROM posts WHERE igStatus <> 'scheduled' ORDER BY dueAt DESC, grp, pos").all().map(r => this.#post(r));
   }
   withStatus(status: IgStatus, dueBy: number): Post[] {
-    return this.#db.prepare('SELECT * FROM posts WHERE igStatus = ? AND dueAt <= ? ORDER BY dueAt').all(status, dueBy).map(r => this.#post(r));
+    return this.#db.prepare('SELECT * FROM posts WHERE igStatus = ? AND dueAt <= ? ORDER BY dueAt, pos').all(status, dueBy).map(r => this.#post(r));
   }
 
   /** Reserva o post para publicação. Só um chamador consegue. */
@@ -100,9 +113,9 @@ export class Store {
     const col = status === 'published' ? 'igRef' : 'igError';
     this.#db.prepare(`UPDATE posts SET igStatus = ?, ${col} = ? WHERE id = ?`).run(status, detail, id);
   }
-  markSent(id: string, channel: Channel, sent: boolean) {
+  markSent(grp: string, channel: Channel, sent: boolean) {
     const col = channel === 'whatsapp' ? 'waSent' : 'fbSent';
-    this.#db.prepare(`UPDATE posts SET ${col} = ? WHERE id = ?`).run(sent ? 1 : 0, id);
+    this.#db.prepare(`UPDATE posts SET ${col} = ? WHERE grp = ?`).run(sent ? 1 : 0, grp);
   }
   /** Não apaga durante a publicação. */
   remove(id: string): boolean {
@@ -116,21 +129,25 @@ export class Store {
   }
 
   /** false se a mesma foto já estava na galeria. */
-  addPhoto(p: Omit<Photo, 'lastUsed'>): boolean {
-    return this.#db.prepare('INSERT INTO photos (id, image, source, createdAt) VALUES (?, ?, ?, ?) ON CONFLICT(source) DO NOTHING')
-      .run(p.id, p.image, p.source, p.createdAt).changes === 1;
+  addPhoto(p: Omit<Photo, 'lastUsed' | 'theme'> & { theme?: string }): boolean {
+    return this.#db.prepare('INSERT INTO photos (id, image, source, createdAt, theme) VALUES (?, ?, ?, ?, ?) ON CONFLICT(source) DO NOTHING')
+      .run(p.id, p.image, p.source, p.createdAt, p.theme ?? '').changes === 1;
   }
   photos(): Photo[] {
     return this.#db.prepare('SELECT * FROM photos ORDER BY createdAt DESC, id').all() as Photo[];
   }
   removePhoto(id: string) { this.#db.prepare('DELETE FROM photos WHERE id = ?').run(id); }
-  /** A foto parada há mais tempo e ainda fora desse dia; empates são sorteados. */
-  pickPhoto(day: string): Photo | null {
-    const r = this.#db.prepare(`SELECT * FROM photos WHERE id NOT IN (SELECT photoId FROM posts WHERE day = ?)
-      ORDER BY lastUsed, random() LIMIT 1`).get(day);
-    if (!r) return null;
-    this.#db.prepare('UPDATE photos SET lastUsed = max(lastUsed, ?) WHERE id = ?').run(day, r.id);
-    return r as Photo;
+  markUsed(id: string, day: string) { this.#db.prepare('UPDATE photos SET lastUsed = max(lastUsed, ?) WHERE id = ?').run(day, id); }
+  /** A foto saiu de um post que não foi publicado: volta a valer como antes. */
+  releasePhoto(id: string) {
+    this.#db.prepare("UPDATE photos SET lastUsed = coalesce((SELECT max(day) FROM posts WHERE photoId = photos.id), '') WHERE id = ?").run(id);
+  }
+  setTheme(id: string, theme: string) { this.#db.prepare('UPDATE photos SET theme = ? WHERE id = ?').run(theme, id); }
+  /** Usa o nome que já existe quando só mudam acentos ou maiúsculas. */
+  themeName(name: string): string {
+    const plain = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/g, ' ').trim();
+    const known = this.#db.prepare("SELECT DISTINCT theme FROM photos WHERE theme <> ''").all().map(r => String(r.theme));
+    return known.find(t => plain(t) === plain(name)) ?? name.replace(/\s+/g, ' ').trim();
   }
   scheduledWith(photoId: string): Post[] {
     return this.#db.prepare("SELECT * FROM posts WHERE photoId = ? AND igStatus = 'scheduled'").all(photoId).map(r => this.#post(r));

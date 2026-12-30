@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import type { Store } from './store.ts';
+import { PER_SLOT, slotGroup, type Store } from './store.ts';
 import type { Scheduler } from './scheduler.ts';
 import type { SimulatedPublisher } from './publisher.ts';
 import type { Push } from './push.ts';
@@ -87,78 +87,95 @@ export function createCore(o: CoreOptions): (r: Request) => Promise<Reply> {
     return image;
   }
 
+  /** Recebe uma foto por vez, porque a hospedagem limita o tamanho de cada pedido. */
   async function createPost(b: Record<string, unknown>) {
-    const id = b.id;
+    const { id, group } = b;
     if (typeof id !== 'string' || !UUID.test(id)) throw new HttpError(400, 'Post inválido. Recarregue a página.');
     const kind = b.kind === 'now' ? 'now' as const : 'slot' as const;
     const now = o.now();
-    let day: string, time: string;
-    if (kind === 'now') ({ day, time } = localParts(now));
-    else {
+    let day: string, time: string, grp: string;
+    if (kind === 'now') {
+      if (typeof group !== 'string' || !UUID.test(group)) throw new HttpError(400, 'Post inválido. Recarregue a página.');
+      const first = store.group(group)[0];
+      ({ day, time } = first ?? localParts(now));
+      grp = group;
+    } else {
       if (!isDay(b.day) || !isTime(b.time)) throw new HttpError(400, 'Dia ou horário inválido.');
       ({ day, time } = b as { day: string; time: string });
+      grp = slotGroup(day, time);
     }
+    // Toque duplo ou reenvio: a mesma foto não entra duas vezes.
     if (!store.post(id)) {
       if (kind === 'slot' && toMs(day, time) <= now) throw new HttpError(400, 'Esse horário já passou. Escolha outro ou publique agora.');
+      const free = () => {
+        const used = new Set(store.group(grp).map(p => p.pos));
+        const pos = Array.from({ length: PER_SLOT }, (_, i) => i).find(i => !used.has(i));
+        if (pos === undefined) throw new HttpError(409, `Esse horário já tem ${PER_SLOT} fotos.`);
+        return pos;
+      };
+      free();
       const image = await saveArt(b.image);
       try {
-        store.addPost({ id, day, time, kind, image, createdAt: now });
+        if (!store.post(id)) store.addPost({ id, grp, pos: free(), day, time, kind, image, createdAt: now });
+        else await o.files.del(image);
       } catch (e) {
         await o.files.del(image);
-        // Toque duplo: o mesmo post chegou duas vezes, então vale o primeiro.
-        if (!store.post(id)) {
-          if (String(e).includes('UNIQUE')) throw new HttpError(409, 'Já existe um post nesse horário.');
-          throw e;
-        }
+        throw e;
       }
     }
-    if (kind === 'now' && store.post(id)!.igStatus === 'scheduled') await scheduler.publishNow(id);
-    return { post: store.post(id) };
+    return { group: grp };
   }
 
   async function route(r: Request, path: string, body: Record<string, unknown>): Promise<unknown> {
-    const m = /^\/posts\/([0-9a-f-]{36})(?:\/(publish|sent|swap))?$/.exec(path);
+    const sw = /^\/posts\/([0-9a-f-]{36})\/swap$/.exec(path);
+    if (sw && r.method === 'POST') {
+      const post = store.post(sw[1]);
+      if (!post) throw new HttpError(404, 'Essa foto não está mais no post.');
+      if (!scheduler.swap(post.id)) throw new HttpError(409, 'Não há outra foto livre desse tema para esse dia.');
+      return { posts: store.group(post.grp) };
+    }
+    const m = /^\/groups\/([\w-]{1,40})(?:\/(publish|sent))?$/.exec(path);
     if (m) {
-      const post = store.post(m[1]);
-      if (!post) throw new HttpError(404, 'Esse post não existe mais.');
+      const posts = store.group(m[1]);
+      if (!posts.length) throw new HttpError(404, 'Esse post não existe mais.');
       const action = `${r.method} ${m[2] ?? ''}`;
       if (action === 'DELETE ') {
-        if (!scheduler.discard(post.id)) throw new HttpError(409, 'O post está sendo publicado agora.');
+        if (!scheduler.discard(m[1])) throw new HttpError(409, 'O post está sendo publicado agora.');
         return { ok: true };
       }
-      if (action === 'POST publish') await scheduler.publishNow(post.id);
-      else if (action === 'POST swap') {
-        if (!scheduler.swap(post.id)) throw new HttpError(409, 'Não há outra foto livre para esse dia. Adicione mais fotos.');
-      } else if (action === 'POST sent') {
+      if (action === 'POST publish') await scheduler.publishGroup(m[1]);
+      else if (action === 'POST sent') {
         if (body.channel !== 'whatsapp' && body.channel !== 'facebook') throw new HttpError(400, 'Rede inválida.');
-        store.markSent(post.id, body.channel, body.sent === true);
+        store.markSent(m[1], body.channel, body.sent === true);
       } else if (action !== 'GET ') throw new HttpError(404, 'Não encontrado.');
-      return { post: store.post(post.id) };
-    }
-    const ph = /^\/photos\/([0-9a-f-]{36})$/.exec(path);
-    if (ph && r.method === 'DELETE') {
-      scheduler.removePhoto(ph[1]);
-      scheduler.fill(o.now());
-      return { ok: true };
+      return { posts: store.group(m[1]) };
     }
     switch (`${r.method} ${path}`) {
-      case 'GET /photos': return { photos: store.photos(), perDay: store.slots().length };
+      case 'GET /photos': return { photos: store.photos(), perDay: store.slots().length * PER_SLOT };
       case 'POST /photos': {
         if (typeof body.source !== 'string' || !/^[0-9a-f]{64}$/.test(body.source)) throw new HttpError(400, 'Foto inválida. Recarregue a página.');
         const all = store.photos();
         if (all.some(p => p.source === body.source)) return { added: false };
         if (all.length >= MAX_PHOTOS) throw new HttpError(400, `A galeria está cheia (${MAX_PHOTOS} fotos). Exclua algumas.`);
         const image = await saveArt(body.image);
-        const added = store.addPhoto({ id: randomUUID(), image, source: body.source, createdAt: o.now() });
+        const added = store.addPhoto({ id: randomUUID(), image, source: body.source, createdAt: o.now(), theme: store.themeName(themeOf(body.theme)) });
         if (!added) await o.files.del(image);
         return { added };
       }
-      case 'POST /fill': scheduler.fill(o.now()); return { ok: true };
+      case 'POST /photos/edit': {
+        const ids = body.ids;
+        if (!Array.isArray(ids) || !ids.length || ids.length > MAX_PHOTOS || !ids.every(i => typeof i === 'string' && UUID.test(i))) throw new HttpError(400, 'Escolha pelo menos uma foto.');
+        if (body.remove === true) for (const id of ids) scheduler.removePhoto(id);
+        else scheduler.setTheme(ids, themeOf(body.theme), o.now());
+        scheduler.fill(o.now());
+        return { ok: true };
+      }
+      case 'POST /fill': scheduler.replan(o.now()); return { ok: true };
       case 'GET /day': {
         const now = localParts(o.now());
         const day = r.query.get('day') ?? now.day;
         if (!isDay(day)) throw new HttpError(400, 'Dia inválido.');
-        return { day, now, slots: store.slots(), posts: store.day(day), simulate: o.simulator.mode };
+        return { day, now, slots: store.slots(), posts: store.day(day), perSlot: PER_SLOT, simulate: o.simulator.mode };
       }
       case 'POST /posts': return createPost(body);
       case 'GET /history': return { posts: store.history() };
@@ -197,7 +214,7 @@ export function createCore(o: CoreOptions): (r: Request) => Promise<Reply> {
         if (!authed(r)) throw new HttpError(401, 'Entre com a senha.');
         const data = await o.files.get(image);
         if (!data) throw new HttpError(404, 'Não encontrado.');
-        return { status: 200, body: data, headers: { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff' } };
+        return { status: 200, body: data, headers: { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=604800, immutable', 'x-content-type-options': 'nosniff' } };
       }
       if (!r.path.startsWith('/api/')) throw new HttpError(404, 'Não encontrado.');
       const path = r.path.slice(4);
@@ -214,6 +231,12 @@ export function createCore(o: CoreOptions): (r: Request) => Promise<Reply> {
       return json(200, await route(r, path, body));
     } catch (e) { return errorReply(e); }
   };
+}
+
+function themeOf(v: unknown): string {
+  if (v === undefined || v === '') return '';
+  if (typeof v !== 'string' || v.trim().length > 30) throw new HttpError(400, 'O nome do tema pode ter até 30 letras.');
+  return v;
 }
 
 function allowedPush(endpoint: string) {

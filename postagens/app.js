@@ -55,24 +55,34 @@ const dayName = (day, today) => {
   return date;
 };
 
-function status(p) {
+/** Junta os stories do mesmo horário. */
+function groups(posts) {
+  const map = new Map();
+  for (const p of posts) map.set(p.grp, [...(map.get(p.grp) || []), p]);
+  return [...map.values()];
+}
+const worst = posts => ['failed', 'uncertain', 'late', 'publishing', 'scheduled', 'published'].find(s => posts.some(p => p.igStatus === s));
+const plural = n => (n === 1 ? '1 foto' : `${n} fotos`);
+
+function status(posts) {
   const fixed = {
     scheduled: ['Programado', ''], publishing: ['Publicando…', ''], failed: ['Instagram falhou', 'bad'],
     uncertain: ['Confira o Instagram', 'bad'], late: ['Passou do horário', 'bad'],
-  }[p.igStatus];
+  }[worst(posts)];
   if (fixed) return fixed;
-  if (p.waSent && p.fbSent) return ['Tudo enviado', 'good'];
-  if (p.waSent) return ['Falta o Facebook', 'todo'];
-  if (p.fbSent) return ['Falta o WhatsApp', 'todo'];
+  const { waSent, fbSent } = posts[0];
+  if (waSent && fbSent) return ['Tudo enviado', 'good'];
+  if (waSent) return ['Falta o Facebook', 'todo'];
+  if (fbSent) return ['Falta o WhatsApp', 'todo'];
   return ['Faltam WhatsApp e Facebook', 'todo'];
 }
 
-function row(p, extra) {
-  const [text, cls] = status(p);
-  return h('a', { className: `row ${cls}`, href: `#/post/${p.id}` },
+function row(posts, extra) {
+  const [text, cls] = status(posts), p = posts[0];
+  return h('a', { className: `row ${cls}`, href: `#/post/${p.grp}` },
     h('span', { className: 'time' }, p.time),
-    h('span', { className: 'what' }, h('strong', {}, text), h('span', {}, extra || (p.photoId ? 'Foto da galeria' : 'Foto escolhida por você'))),
-    h('img', { src: `/postagens/media/${p.image}`, alt: '', loading: 'lazy' }));
+    h('span', { className: 'what' }, h('strong', {}, text), h('span', {}, (p.theme ? `${p.theme}, ` : '') + (extra || plural(posts.length)))),
+    h('span', { className: 'thumbs' }, posts.slice(0, 3).map(x => h('img', { src: `/postagens/media/${x.image}`, alt: '', loading: 'lazy' }))));
 }
 
 /* ---------- Entrar ---------- */
@@ -100,13 +110,13 @@ async function dayScreen(mine, day) {
   // Não apaga um aviso de foto com problema antes de a pessoa ler.
   if (mine !== view || dirty || document.querySelector('.drop li')) return;
   const now = `${d.now.day} ${d.now.time}`;
-  const posts = [...d.posts];
-  const rows = d.slots.filter(t => !posts.some(p => p.kind === 'slot' && p.time === t)).map(time => ({ time, empty: true })).concat(posts)
+  const rows = d.slots.filter(t => !d.posts.some(p => p.kind === 'slot' && p.time === t)).map(time => ({ time }))
+    .concat(groups(d.posts).map(posts => ({ time: posts[0].time, posts })))
     .sort((a, b) => a.time.localeCompare(b.time))
     .map(x => {
-      if (!x.empty) return row(x);
+      if (x.posts) return row(x.posts, x.posts[0].kind === 'slot' && x.posts.length < d.perSlot && worst(x.posts) === 'scheduled' ? `${x.posts.length} de ${d.perSlot} fotos` : '');
       if (`${d.day} ${x.time}` <= now) return h('div', { className: 'row past' }, h('span', { className: 'time' }, x.time), h('span', { className: 'what' }, 'Sem post'));
-      return h('a', { className: 'row empty', href: `#/novo/${d.day}/${x.time}` }, h('span', { className: 'time' }, x.time), h('span', { className: 'what' }, h('strong', {}, 'Escolher foto')));
+      return h('a', { className: 'row empty', href: `#/novo/${d.day}/${x.time}` }, h('span', { className: 'time' }, x.time), h('span', { className: 'what' }, h('strong', {}, 'Escolher fotos')));
     });
   show(
     h('header', { className: 'days' },
@@ -114,37 +124,51 @@ async function dayScreen(mine, day) {
       h('h1', {}, dayName(d.day, d.now.day)),
       h('a', { href: `#/dia/${shift(d.day, 1)}`, 'aria-label': 'Próximo dia' }, '›')),
     !photos.length && h('section', { className: 'start' }, h('h2', {}, 'Comece colocando as fotos'),
-      h('p', {}, `Escolha todas de uma vez. O sistema separa ${perDay} diferentes por dia e programa os horários sozinho.`), uploader(mine)),
+      h('p', {}, `Escolha o tema e as fotos dele, um tema de cada vez. O sistema programa ${d.perSlot} do mesmo tema em cada horário, ${perDay} por dia.`), uploader(mine, photos)),
     (canPush ? Notification.permission === 'default' : isPhone) && h('a', { className: 'hint', href: '#/ajustes' }, 'Ative os avisos para ser lembrado em cada horário'),
     h('div', { className: 'rows' }, rows),
     d.day === d.now.day && h('a', { className: 'button secondary', href: '#/novo' }, 'Publicar algo agora'));
 }
 
 /* ---------- Criar ---------- */
+const MAX = 5;
 function newScreen(_mine, day, time) {
-  const id = crypto.randomUUID();
-  const canvas = h('canvas', { className: 'art', role: 'img', 'aria-label': 'Prévia do story', hidden: true });
+  const group = crypto.randomUUID();
+  let chosen = [];
+  const strip = h('div', { className: 'strip' });
   const error = h('p', { className: 'error', role: 'alert' });
-  const photo = h('input', { type: 'file', id: 'photo', accept: 'image/*', className: 'visually-hidden', onchange: async () => {
-    const f = photo.files[0];
-    if (!f) return;
-    error.textContent = '';
-    try {
-      drawArt(canvas, await loadPhoto(f)); dirty = true;
-      pick.textContent = 'Trocar foto'; pick.className = 'button secondary'; actions.hidden = canvas.hidden = false;
-    } catch (e) { error.textContent = `${f.name} ${e.message}`; }
+  const input = h('input', { type: 'file', id: 'photo', accept: 'image/*', multiple: true, className: 'visually-hidden', onchange: async () => {
+    const files = [...input.files];
+    if (!files.length) return;
+    error.textContent = files.length > MAX ? `São até ${MAX} fotos por vez. Usei as ${MAX} primeiras.` : '';
+    const next = [];
+    for (const f of files.slice(0, MAX)) {
+      try {
+        const canvas = h('canvas', { className: 'art', role: 'img', 'aria-label': f.name });
+        drawArt(canvas, await loadPhoto(f)); next.push({ id: crypto.randomUUID(), canvas });
+      } catch (e) { error.textContent += ` ${f.name}: ${e.message}`; }
+    }
+    input.value = '';
+    if (!next.length) return;
+    chosen = next; dirty = true; strip.replaceChildren(...chosen.map(c => c.canvas));
+    pick.textContent = 'Trocar fotos'; pick.className = 'button secondary'; actions.hidden = false;
   } });
-  const pick = h('label', { htmlFor: 'photo', className: 'button primary' }, 'Escolher foto');
+  const pick = h('label', { htmlFor: 'photo', className: 'button primary' }, 'Escolher fotos');
   const save = async kind => {
-    const { post } = await api('POST', '/posts', { id, kind, day, time, image: toBase64(canvas) });
+    // Se a conexão cair no meio, tocar de novo continua de onde parou, sem repetir.
+    let grp;
+    for (const c of chosen) ({ group: grp } = await api('POST', '/posts', { id: c.id, group, kind, day, time, image: toBase64(c.canvas) }));
     dirty = false;
-    if (kind === 'slot') { toast(`Programado para as ${time}.`); go(`#/dia/${day}`); } else go(`#/post/${post.id}`);
+    if (kind === 'slot') { toast(`Programado para as ${time}.`); return go(`#/dia/${day}`); }
+    await api('POST', `/groups/${grp}/publish`, {});
+    go(`#/post/${grp}`);
   };
   const actions = h('div', { className: 'actions', hidden: true },
     time ? button(`Programar para ${time}`, 'primary', () => save('slot'), 'Programando…') : button('Publicar agora', 'primary', () => save('now'), 'Publicando…'));
   show(h('header', { className: 'back' }, h('a', { href: day ? `#/dia/${day}` : '#/', 'aria-label': 'Voltar' }, '‹'),
-    h('h1', {}, time ? `Foto das ${time}` : 'Publicar agora')),
-  h('div', { className: 'stage' }, canvas, photo, pick, error, actions));
+    h('h1', {}, time ? `Fotos das ${time}` : 'Publicar agora')),
+  h('p', { className: 'note' }, `Escolha até ${MAX} fotos.`),
+  h('div', { className: 'stage' }, strip, input, pick, error, actions));
 }
 
 /* ---------- Post ---------- */
@@ -153,56 +177,74 @@ const IG = {
   failed: 'Não saiu', uncertain: 'Não deu para confirmar se saiu. Olhe seus stories antes de reenviar.', late: 'O horário passou com o sistema parado',
 };
 
-async function postScreen(mine, id) {
-  const { post: first } = await api('GET', `/posts/${id}`);
-  // A imagem precisa estar pronta antes do toque: o iPhone só abre o menu de envio na hora do toque.
-  const blob = await fetch(`/postagens/media/${first.image}`).then(r => (r.ok ? r.blob() : null)).catch(() => null);
-  if (mine !== view) return;
-  const file = blob && new File([blob], 'post-da-loja.jpg', { type: 'image/jpeg' });
-  const canShare = !!file && !!navigator.canShare?.({ files: [file] });
-  let post = first;
-
-  const share = name => async () => {
-    if (canShare) {
-      try { await navigator.share({ files: [file] }); }
-      catch (e) { if (e.name !== 'AbortError') throw new Error('O menu de envio não abriu. Use "Salvar imagem".'); }
-    } else { save(); toast(`Imagem salva. Abra o ${name} e escolha essa imagem.`); }
+async function postScreen(mine, grp) {
+  let { posts } = await api('GET', `/groups/${grp}`);
+  // As imagens precisam estar prontas antes do toque: o iPhone só abre o menu de envio na hora do toque.
+  let files = [];
+  const load = async () => {
+    files = (await Promise.all(posts.map(async (p, i) => {
+      const r = await fetch(`/postagens/media/${p.image}`).catch(() => null);
+      return r?.ok ? new File([await r.blob()], `bella-maria-${i + 1}.jpg`, { type: 'image/jpeg' }) : null;
+    }))).filter(Boolean);
   };
-  const save = () => { if (!file) throw new Error('A imagem não carregou. Recarregue a página.');
-    const url = URL.createObjectURL(file); h('a', { href: url, download: file.name }).click(); setTimeout(() => URL.revokeObjectURL(url), 10_000); };
+  await load();
+  if (mine !== view) return;
+  const ready = () => { if (files.length < posts.length) throw new Error('Nem todas as fotos carregaram. Recarregue a página.'); };
+  const canShare = () => files.length > 0 && !!navigator.canShare?.({ files });
 
-  const update = (method, path, body) => async () => { ({ post } = await api(method, `/posts/${id}${path}`, body)); if (mine === view) render(); };
-  const manual = (channel, name, key) => h('section', { className: 'channel' },
-    h('div', {}, h('h2', {}, name), h('p', {}, post[key] ? 'Enviado' : 'Falta enviar')),
-    !post[key] && button(`Enviar no ${name}`, 'primary', share(name), 'Abrindo…'),
-    button(post[key] ? 'Desfazer' : 'Já enviei', 'quiet', update('POST', '/sent', { channel, sent: !post[key] })));
+  const save = async () => {
+    ready();
+    for (const f of files) {
+      const url = URL.createObjectURL(f);
+      h('a', { href: url, download: f.name }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      await new Promise(r => setTimeout(r, 300));
+    }
+  };
+  const share = name => async () => {
+    ready();
+    if (!canShare()) { await save(); return toast(`Fotos salvas. Abra o ${name} e escolha essas fotos.`); }
+    try { await navigator.share({ files }); }
+    catch (e) { if (e.name !== 'AbortError') throw new Error('O menu de envio não abriu. Use "Salvar fotos".'); }
+  };
+  const update = (method, path, body) => async () => { ({ posts } = await api(method, path, body)); if (mine === view) render(); };
+  const manual = (channel, name, key) => {
+    const sent = posts[0][key];
+    return h('section', { className: 'channel' },
+      h('div', {}, h('h2', {}, name), h('p', {}, sent ? 'Enviado' : `Falta enviar ${plural(posts.length)}`)),
+      !sent && button(`Enviar no ${name}`, 'primary', share(name), 'Abrindo…'),
+      button(sent ? 'Desfazer' : 'Já enviei', 'quiet', update('POST', `/groups/${grp}/sent`, { channel, sent: !sent })));
+  };
 
   function render() {
-    const s = post.igStatus;
+    const s = worst(posts), day = posts[0].day;
     const waiting = s === 'scheduled' || s === 'publishing';
     const again = { failed: 'Reenviar', uncertain: 'Reenviar', late: 'Publicar agora', scheduled: 'Publicar agora' }[s];
-    show(h('header', { className: 'back' }, h('a', { href: `#/dia/${post.day}`, 'aria-label': 'Voltar' }, '‹'), h('h1', {}, `Post das ${post.time}`)),
-      h('div', { className: 'detail' },
-        h('img', { className: 'art', src: `/postagens/media/${post.image}`, alt: 'Arte do post' }),
-        h('div', {},
-          h('section', { className: 'channel' },
-            h('div', {}, h('h2', {}, 'Instagram'), h('p', { className: ['failed', 'uncertain', 'late'].includes(s) ? 'error' : '' }, IG[s] + (s === 'failed' && post.igError ? `: ${post.igError}` : ''))),
-            again && button(again, s === 'scheduled' ? 'quiet' : 'primary', update('POST', '/publish', {}), 'Publicando…')),
-          !waiting && manual('whatsapp', 'WhatsApp', 'waSent'),
-          !waiting && manual('facebook', 'Facebook', 'fbSent'),
-          !waiting && canShare && h('p', { className: 'note' }, 'O iPhone abre um menu. Escolha nele o WhatsApp ou o Facebook.'),
-          s === 'scheduled' && post.photoId && button('Trocar por outra foto', 'secondary', async () => { await api('POST', `/posts/${id}/swap`, {}); route(); }, 'Trocando…'),
-          button('Salvar imagem', 'quiet', async () => save()),
-          s !== 'publishing' && button(s === 'scheduled' ? 'Excluir post' : 'Excluir do histórico', 'quiet danger', async () => {
-            if (!confirm(s === 'scheduled' ? 'Excluir este post? O horário fica vazio. A foto continua na galeria.' : 'Excluir do histórico? O que já foi publicado continua nas redes.')) return;
-            await api('DELETE', `/posts/${id}`); go(`#/dia/${post.day}`);
-          }))));
+    const done = posts.filter(p => p.igStatus === 'published').length;
+    const reason = s === 'failed' ? posts.find(p => p.igError)?.igError : '';
+    show(h('header', { className: 'back' }, h('a', { href: `#/dia/${day}`, 'aria-label': 'Voltar' }, '‹'), h('h1', {}, `Post das ${posts[0].time}`)),
+      posts[0].theme && h('p', { className: 'note' }, `Tema: ${posts[0].theme}`),
+      h('div', { className: 'strip' }, posts.map((p, i) => h('figure', {},
+        h('img', { className: 'art', src: `/postagens/media/${p.image}`, alt: `Foto ${i + 1}` }),
+        p.igStatus === 'scheduled' && p.photoId && button('Trocar', 'quiet', async () => { ({ posts } = await api('POST', `/posts/${p.id}/swap`, {})); await load(); if (mine === view) render(); }, '…')))),
+      h('section', { className: 'channel' },
+        h('div', {}, h('h2', {}, 'Instagram'), h('p', { className: ['failed', 'uncertain', 'late'].includes(s) ? 'error' : '' },
+          (done && done < posts.length ? `${done} de ${posts.length} publicadas. ` : '') + IG[s] + (reason ? `: ${reason}` : ''))),
+        again && button(again, s === 'scheduled' ? 'quiet' : 'primary', update('POST', `/groups/${grp}/publish`, {}), 'Publicando…')),
+      !waiting && manual('whatsapp', 'WhatsApp', 'waSent'),
+      !waiting && manual('facebook', 'Facebook', 'fbSent'),
+      !waiting && canShare() && h('p', { className: 'note hintline' }, 'O iPhone abre um menu. Escolha nele o WhatsApp ou o Facebook.'),
+      h('div', { className: 'more' }, button('Salvar fotos', 'quiet', save),
+        s !== 'publishing' && button(s === 'scheduled' ? 'Excluir post' : 'Excluir do histórico', 'quiet danger', async () => {
+          if (!confirm(s === 'scheduled' ? 'Excluir este post? O horário fica vazio. As fotos continuam na galeria.' : 'Excluir do histórico? O que já foi publicado continua nas redes.')) return;
+          await api('DELETE', `/groups/${grp}`); go(`#/dia/${day}`);
+        })));
   }
   render();
   poll(async () => {
-    if (post.igStatus !== 'scheduled' && post.igStatus !== 'publishing') return;
-    const r = await api('GET', `/posts/${id}`);
-    if (mine === view && r.post.igStatus !== post.igStatus) { post = r.post; render(); }
+    if (!['scheduled', 'publishing'].includes(worst(posts))) return;
+    const r = await api('GET', `/groups/${grp}`);
+    if (mine === view && worst(r.posts) !== worst(posts)) { posts = r.posts; render(); }
   });
 }
 
@@ -213,22 +255,46 @@ async function sha256(file) {
 }
 
 /** Recebe várias fotos de uma vez, pelo botão ou arrastando. */
-function uploader(mine) {
+const THEMES = ['Chocolates', 'Roupas', 'Roupas de bebê', 'Luvas'];
+const themeLabel = t => t || 'Sem tema';
+/** Lista de temas com a opção de criar outro. */
+function themePicker(id, photos) {
+  const names = [...new Set([...THEMES, ...photos.map(p => p.theme).filter(Boolean)])].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  const other = h('input', { maxLength: 30, placeholder: 'Nome do novo tema', 'aria-label': 'Nome do novo tema', hidden: true });
+  const select = h('select', { id, onchange: () => { other.hidden = select.value !== '+'; if (!other.hidden) other.focus(); } },
+    h('option', { value: '?' }, 'Escolha o tema'), names.map(n => h('option', { value: n }, n)), h('option', { value: '+' }, 'Criar outro tema…'), h('option', { value: '' }, 'Sem tema'));
+  return { nodes: [select, other], read() {
+    const v = select.value === '+' ? other.value.trim() : select.value;
+    if (v === '?' || (select.value === '+' && !v)) throw new Error('Escolha o tema primeiro.');
+    return v;
+  } };
+}
+
+function uploader(mine, existing) {
+  const theme = themePicker('theme', existing);
   const progress = h('p', { className: 'note', role: 'status' });
   const problems = h('ul', { className: 'error', role: 'alert' });
   const input = h('input', { type: 'file', id: 'photo', accept: 'image/*', multiple: true, className: 'visually-hidden', onchange: () => add([...input.files]) });
   async function add(files) {
     if (!files.length || input.disabled) return;
+    let name;
+    try { name = theme.read(); } catch (e) { input.value = ''; problems.replaceChildren(h('li', {}, e.message)); return; }
     input.disabled = true; dirty = true; problems.replaceChildren();
     const canvas = document.createElement('canvas');
     let added = 0, repeated = 0;
+    const known = new Set(existing.map(p => p.source));
+    // Abastecer o mês demora alguns minutos: mantém a tela acesa.
+    const awake = await navigator.wakeLock?.request('screen').catch(() => null);
     for (const [i, f] of files.entries()) {
-      progress.textContent = `Adicionando ${i + 1} de ${files.length}…`;
+      progress.textContent = `Adicionando ${i + 1} de ${files.length}. Deixe esta tela aberta.`;
       try {
+        const source = await sha256(f);
+        if (known.has(source)) { repeated++; continue; }
         drawArt(canvas, await loadPhoto(f));
-        (await api('POST', '/photos', { source: await sha256(f), image: toBase64(canvas) })).added ? added++ : repeated++;
+        (await api('POST', '/photos', { source, theme: name, image: toBase64(canvas) })).added ? added++ : repeated++;
       } catch (e) { problems.append(h('li', {}, `${f.name}: ${e.message}`)); }
     }
+    awake?.release().catch(() => {});
     await api('POST', '/fill', {}).catch(() => {});
     dirty = false; input.disabled = false; input.value = '';
     const result = [`${added} ${added === 1 ? 'foto adicionada' : 'fotos adicionadas'}`, repeated && `${repeated} já ${repeated === 1 ? 'estava' : 'estavam'} na galeria`].filter(Boolean).join('. ') + '.';
@@ -238,23 +304,54 @@ function uploader(mine) {
     toast(result); route();
   }
   return h('div', { className: 'drop', ondragover: e => { e.preventDefault(); }, ondrop: e => { e.preventDefault(); add([...e.dataTransfer.files]); } },
-    input, h('label', { htmlFor: 'photo', className: 'button primary' }, 'Adicionar fotos'), h('p', { className: 'note' }, 'No computador, também dá para arrastar as fotos até aqui.'), progress, problems);
+    h('label', { htmlFor: 'theme' }, 'Tema destas fotos'), theme.nodes, input, h('label', { htmlFor: 'photo', className: 'button primary' }, 'Adicionar fotos'), h('p', { className: 'note' }, 'No computador, também dá para arrastar as fotos até aqui.'), progress, problems);
 }
 
 async function photosScreen(mine) {
   const { photos, perDay } = await api('GET', '/photos');
   if (mine !== view) return;
   const n = photos.length, days = Math.floor(n / perDay);
-  const count = !n ? `O sistema escolhe ${perDay} fotos diferentes por dia, uma para cada horário.`
-    : n < perDay ? `${n === 1 ? '1 foto' : `${n} fotos`}. São ${perDay} horários por dia: ${perDay - n === 1 ? 'falta 1' : `faltam ${perDay - n}`}.`
+  const count = !n ? `O sistema usa ${perDay} fotos por dia, 5 do mesmo tema em cada horário. Para um mês sem repetir, são ${perDay * 30}.`
+    : n < perDay ? `${plural(n)}. Um dia completo usa ${perDay}: ${perDay - n === 1 ? 'falta 1' : `faltam ${perDay - n}`}.`
     : `${n} fotos. Dá para ${days === 1 ? '1 dia' : `${days} dias`} sem repetir.`;
-  show(h('h1', {}, 'Fotos'), h('p', { className: 'note' }, count), uploader(mine),
-    h('ul', { className: 'gallery' }, photos.map(p => h('li', {}, h('img', { src: `/postagens/media/${p.image}`, alt: '', loading: 'lazy' }),
-      h('span', {}, p.lastUsed ? p.lastUsed.split('-').reverse().slice(0, 2).join('/') : 'Nova'),
-      button('Excluir', 'quiet', async () => {
-        if (!confirm('Excluir esta foto da galeria? Ela também sai dos posts programados.')) return;
-        await api('DELETE', `/photos/${p.id}`); route();
-      })))));
+  const fresh = photos.filter(p => !p.lastUsed).length;
+  const picked = new Set();
+  const change = themePicker('newtheme', photos);
+  const barText = h('strong', {});
+  const edit = body => async () => {
+    await api('POST', '/photos/edit', { ids: [...picked], ...body() });
+    route();
+  };
+  const bar = h('div', { className: 'pickbar', hidden: true }, barText, h('label', { htmlFor: 'newtheme' }, 'Mudar o tema para'), change.nodes,
+    h('div', { className: 'actions' }, button('Mudar tema', 'primary', edit(() => ({ theme: change.read() })), 'Mudando…'),
+      button('Excluir', 'quiet danger', async () => {
+        if (!confirm(`Excluir ${plural(picked.size)} da galeria? Também saem dos posts programados.`)) return;
+        await edit(() => ({ remove: true }))();
+      }, 'Excluindo…')));
+  const refresh = () => { bar.hidden = !picked.size; barText.textContent = picked.size === 1 ? '1 foto marcada' : `${picked.size} fotos marcadas`; };
+  const tile = p => h('li', {}, h('label', {},
+    h('input', { type: 'checkbox', onchange: e => { e.target.checked ? picked.add(p.id) : picked.delete(p.id); refresh(); } }),
+    h('img', { src: `/postagens/media/${p.image}`, alt: 'Foto da galeria', loading: 'lazy' }),
+    h('span', {}, p.lastUsed ? `Dia ${p.lastUsed.split('-').reverse().slice(0, 2).join('/')}` : 'Nova')));
+  const section = theme => {
+    const list = photos.filter(p => p.theme === theme);
+    const grid = h('ul', { className: 'gallery' });
+    let shownTiles = 0;
+    const more = h('button', { type: 'button', className: 'secondary', onclick: () => add() }, 'Mostrar mais');
+    const add = () => { grid.append(...list.slice(shownTiles, shownTiles += 60).map(tile)); more.hidden = shownTiles >= list.length; };
+    const all = h('button', { type: 'button', className: 'quiet', onclick: () => {
+      while (shownTiles < list.length) add();
+      const on = !list.every(p => picked.has(p.id));
+      for (const p of list) on ? picked.add(p.id) : picked.delete(p.id);
+      for (const c of grid.querySelectorAll('input')) c.checked = on;
+      refresh();
+    } }, 'Marcar todas');
+    return h('details', { className: 'theme', ontoggle: () => { if (!shownTiles) add(); } }, h('summary', {}, h('strong', {}, themeLabel(theme)), ` ${plural(list.length)}`), all, grid, more);
+  };
+  const themes = [...new Set(photos.map(p => p.theme))].sort((a, b) => !a - !b || a.localeCompare(b, 'pt-BR'));
+  const sections = themes.map(section);
+  if (sections.length === 1) sections[0].open = true;
+  show(h('h1', {}, 'Fotos'), h('p', { className: 'note' }, count + (n ? ` ${fresh === 1 ? '1 ainda não foi programada' : `${fresh} ainda não foram programadas`}.` : '')), uploader(mine, photos), sections, bar);
 }
 
 /* ---------- Histórico ---------- */
@@ -262,8 +359,8 @@ async function historyScreen(mine) {
   const { posts } = await api('GET', '/history');
   if (mine !== view) return;
   const date = day => day.split('-').reverse().slice(0, 2).join('/');
-  show(h('h1', {}, 'Histórico'), h('p', { className: 'note' }, 'Os posts ficam aqui por 90 dias.'),
-    posts.length ? h('div', { className: 'rows' }, posts.map(p => row(p, date(p.day)))) : h('p', {}, 'O que você publicar aparece aqui.'));
+  show(h('h1', {}, 'Histórico'), h('p', { className: 'note' }, 'Os posts ficam aqui por 45 dias.'),
+    posts.length ? h('div', { className: 'rows' }, groups(posts).map(g => row(g, `${date(g[0].day)}, ${plural(g.length)}`))) : h('p', {}, 'O que você publicar aparece aqui.'));
 }
 
 /* ---------- Ajustes ---------- */

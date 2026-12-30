@@ -77,7 +77,7 @@ test('do envio das fotos à publicação pelo relógio, um pedido de cada vez', 
   for (const r of added) assert.deepEqual(await r.json(), { added: true });
   await t.call('POST', '/api/fill', {});
   const day = await (await t.call('GET', '/api/day')).json() as any;
-  assert.equal(new Set(day.posts.map((p: any) => p.photoId)).size, 5);
+  assert.equal(new Set(day.posts.map((p: any) => p.photoId)).size, 6);
   const img = await t.call('GET', `/media/${day.posts[0].image}`);
   assert.equal(img.headers.get('content-type'), 'image/jpeg');
 
@@ -85,7 +85,7 @@ test('do envio das fotos à publicação pelo relógio, um pedido de cada vez', 
   assert.equal((await t.clock()).status, 200);
   assert.equal((await t.clock({}, 'proxima')).status, 200);
   const after = await (await t.call('GET', '/api/day')).json() as any;
-  assert.deepEqual(after.posts.map((p: any) => p.igStatus), ['published', 'scheduled', 'scheduled', 'scheduled', 'scheduled']);
+  assert.deepEqual(after.posts.map((p: any) => p.igStatus), ['published', 'published', 'scheduled', 'scheduled', 'scheduled', 'scheduled']);
   assert.equal(t.db.has('posts:lock'), false);
   assert.ok([...t.db.keys()].every(k => k.startsWith('posts:')));
   // Quem abrir o banco não lê nada.

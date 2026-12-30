@@ -5,7 +5,7 @@ self.addEventListener('push', e => {
   let n = {};
   try { n = e.data.json(); } catch { /* aviso sem conteúdo */ }
   e.waitUntil(self.registration.showNotification(n.title || 'Bella Maria Posts', {
-    body: n.body || '', icon: '/postagens/icon.png', data: { hash: n.postId ? `#/post/${n.postId}` : '#/' },
+    body: n.body || '', icon: '/postagens/icon.png', data: { hash: n.group === 'fotos' ? '#/fotos' : n.group ? `#/post/${n.group}` : '#/' },
   }));
 });
 

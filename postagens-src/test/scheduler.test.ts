@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Store, type NewPost } from '../src/store.ts';
+import { Store, slotGroup, type NewPost } from '../src/store.ts';
 import { SimulatedPublisher } from '../src/publisher.ts';
 import { Scheduler, type Notice } from '../src/scheduler.ts';
 import { localParts, toMs } from '../src/time.ts';
@@ -18,7 +18,7 @@ function setup() {
 }
 const post = (over: Partial<NewPost> = {}): NewPost => ({
   id: 'p1', day: '2026-12-30', time: '12:00', kind: 'slot', image: 'a.jpg',
-  createdAt: NOON - DAY, ...over,
+  createdAt: NOON - DAY, pos: 0, grp: slotGroup(over.day ?? '2026-12-30', over.time ?? '12:00'), ...over,
 });
 
 test('horário de Brasília', () => {
@@ -39,7 +39,7 @@ test('publica uma única vez, só no horário, e avisa', async () => {
   await s.tick(NOON + MIN);
   assert.equal(pub.count, 1);
   assert.equal(store.post('p1')!.igStatus, 'published');
-  const mine = notices.filter(n => n.postId === 'p1');
+  const mine = notices.filter(n => n.group === slotGroup('2026-12-30', '12:00'));
   assert.equal(mine.length, 1);
   assert.equal(mine[0].title, 'Post das 12:00: faltam WhatsApp e Facebook');
 });
@@ -50,13 +50,29 @@ test('falha avisa, não bloqueia os outros envios e pode ser reenviada', async (
   pub.mode = 'fail';
   await s.tick(NOON);
   assert.equal(store.post('p1')!.igStatus, 'failed');
-  assert.match(notices.find(n => n.postId === 'p1')!.title, /Instagram falhou/);
-  store.markSent('p1', 'whatsapp', true);
+  assert.match(notices.find(n => n.group === slotGroup('2026-12-30', '12:00'))!.title, /Instagram falhou/);
+  store.markSent(slotGroup('2026-12-30', '12:00'), 'whatsapp', true);
   assert.equal(store.post('p1')!.waSent, true);
   pub.mode = 'ok';
   await Promise.all([s.publishNow('p1'), s.publishNow('p1')]);
   assert.equal(store.post('p1')!.igStatus, 'published');
   assert.equal(pub.count, 1);
+});
+
+test('cinco fotos no horário geram um único aviso; falha em uma não repete as outras', async () => {
+  const { store, pub, notices, s } = setup();
+  for (let i = 0; i < 5; i++) store.addPost(post({ id: `p${i}`, pos: i }));
+  const real = pub.publish.bind(pub);
+  pub.publish = async p => { if (p.pos === 2) throw new Error('caiu'); return real(p); };
+  await s.tick(NOON);
+  assert.equal(pub.count, 4);
+  const mine = notices.filter(n => n.group);
+  assert.equal(mine.length, 1);
+  assert.match(mine[0].title, /Instagram falhou/);
+  pub.publish = real;
+  await s.publishGroup(slotGroup('2026-12-30', '12:00'));
+  assert.equal(pub.count, 5);
+  assert.ok(store.group(slotGroup('2026-12-30', '12:00')).every(p => p.igStatus === 'published'));
 });
 
 test('atraso de 30 min publica; de 31 min pergunta antes', async () => {
@@ -70,7 +86,7 @@ test('atraso de 30 min publica; de 31 min pergunta antes', async () => {
   await b.s.tick(NOON + 32 * MIN);
   assert.equal(b.store.post('p1')!.igStatus, 'late');
   assert.equal(b.pub.count, 0);
-  assert.equal(b.notices.filter(n => n.postId === 'p1').length, 1);
+  assert.equal(b.notices.filter(n => n.group === slotGroup('2026-12-30', '12:00')).length, 1);
 });
 
 test('queda no meio: se já saiu, não repete', async () => {
@@ -128,18 +144,18 @@ test('lembra uma vez, 30 min antes, só se o horário estiver vazio', async () =
   assert.equal(notices.length, 1);
 });
 
-test('apaga posts e imagens depois de 90 dias', async () => {
+test('apaga posts e imagens depois de 45 dias', async () => {
   const { store, removed, s } = setup();
   store.addPost(post());
   await s.tick(NOON);
-  await s.tick(NOON + 89 * DAY);
+  await s.tick(NOON + 44 * DAY);
   assert.ok(store.post('p1'));
-  await s.tick(NOON + 91 * DAY);
+  await s.tick(NOON + 46 * DAY);
   assert.equal(store.post('p1'), null);
   assert.deepEqual(removed, ['a.jpg']);
 });
 
-test('recusa dois posts no mesmo horário', () => {
+test('recusa duas fotos no mesmo lugar', () => {
   const { store } = setup();
   store.addPost(post());
   assert.throws(() => store.addPost(post({ id: 'p2' })), /UNIQUE/);
